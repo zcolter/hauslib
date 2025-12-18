@@ -1,7 +1,7 @@
 import os
 import sqlite3
 import requests
-from flask import Flask, render_template, request, redirect, url_for, flash
+from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
 from dotenv import load_dotenv
 
 # Load .env (GOOGLE_BOOKS_API_KEY, etc.)
@@ -59,6 +59,18 @@ def ensure_schema():
         book_id INTEGER NOT NULL,
         UNIQUE(shelf_id, book_id),
         FOREIGN KEY(shelf_id) REFERENCES shelves(id) ON DELETE CASCADE,
+        FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+    )
+    """)
+
+    # Book tags table for individual tag management with colors
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS book_tags (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        book_id INTEGER NOT NULL,
+        tag_name TEXT NOT NULL,
+        color TEXT DEFAULT 'gray',
+        UNIQUE(book_id, tag_name),
         FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
     )
     """)
@@ -157,11 +169,12 @@ def index():
     # Build query with optional tag filter
     if tag_filter:
         cur.execute(f"""
-            SELECT b.* FROM books b
+            SELECT DISTINCT b.* FROM books b
             JOIN shelf_items si ON si.book_id = b.id
-            WHERE si.shelf_id = ? AND (b.tags LIKE ? OR b.tags LIKE ? OR b.tags LIKE ? OR b.tags = ?)
+            JOIN book_tags bt ON bt.book_id = b.id
+            WHERE si.shelf_id = ? AND bt.tag_name = ?
             {order_clause}
-        """, (shelf_id, f"{tag_filter},%", f"%, {tag_filter},%", f"%, {tag_filter}", tag_filter))
+        """, (shelf_id, tag_filter))
     else:
         cur.execute(f"""
             SELECT b.* FROM books b
@@ -174,20 +187,34 @@ def index():
     
     # Get all unique tags from books on this shelf
     cur.execute("""
-        SELECT DISTINCT b.tags FROM books b
-        JOIN shelf_items si ON si.book_id = b.id
-        WHERE si.shelf_id = ? AND b.tags IS NOT NULL AND b.tags != ''
+        SELECT DISTINCT bt.tag_name FROM book_tags bt
+        JOIN shelf_items si ON si.book_id = bt.book_id
+        WHERE si.shelf_id = ?
+        ORDER BY bt.tag_name
     """, (shelf_id,))
-    all_tags = set()
-    for row in cur.fetchall():
-        if row[0]:
-            for tag in row[0].split(","):
-                all_tags.add(tag.strip())
+    all_tags = [row[0] for row in cur.fetchall()]
+    
+    # Get ALL unique tags in the library for tag selection
+    cur.execute("""
+        SELECT DISTINCT tag_name, color FROM book_tags
+        ORDER BY tag_name
+    """)
+    library_tags = cur.fetchall()
+    
+    # Get tags for each book
+    book_tags = {}
+    for book in books:
+        cur.execute("""
+            SELECT tag_name, color FROM book_tags
+            WHERE book_id = ?
+            ORDER BY tag_name
+        """, (book['id'],))
+        book_tags[book['id']] = cur.fetchall()
     
     conn.close()
 
     shelves = get_shelves()
-    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, all_tags=sorted(all_tags))
+    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags)
 
 @app.route("/search", methods=["POST"])
 def search():
@@ -198,7 +225,7 @@ def search():
     if query:
         url = (
             "https://www.googleapis.com/books/v1/volumes"
-            f"?q={requests.utils.quote(query)}&printType=books&maxResults=12&key={GOOGLE_BOOKS_API_KEY}"
+            f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country=US&maxResults=12&key={GOOGLE_BOOKS_API_KEY}"
         )
         try:
             r = requests.get(url, timeout=10)
@@ -230,6 +257,27 @@ def search():
         shelves=shelves,
         active_shelf=active_shelf
     )
+
+@app.route("/search_api", methods=["POST"])
+def search_api():
+    """API endpoint for AJAX search"""
+    query = request.form.get("query", "").strip()
+    results = []
+
+    if query:
+        url = (
+            "https://www.googleapis.com/books/v1/volumes"
+            f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country=US&maxResults=12&key={GOOGLE_BOOKS_API_KEY}"
+        )
+        try:
+            r = requests.get(url, timeout=10)
+            data = r.json() if r.ok else {}
+            for item in data.get("items", []):
+                results.append(parse_gbook_item(item))
+        except Exception:
+            pass
+
+    return jsonify({"results": results})
 
 @app.route("/add", methods=["POST"])
 def add():
@@ -300,7 +348,7 @@ def fetch_cover_for_book(title, author):
     query = f"{title} {author}"
     url = (
         "https://www.googleapis.com/books/v1/volumes"
-        f"?q={requests.utils.quote(query)}&printType=books&maxResults=1&key={GOOGLE_BOOKS_API_KEY}"
+        f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country=US&maxResults=1&key={GOOGLE_BOOKS_API_KEY}"
     )
     try:
         r = requests.get(url, timeout=10)
@@ -401,18 +449,117 @@ def import_csv():
     
     return redirect(url_for("index", shelf=shelf_id))
 
-@app.route("/update_tags/<int:book_id>", methods=["POST"])
-def update_tags(book_id: int):
+@app.route("/add_tag/<int:book_id>", methods=["POST"])
+def add_tag(book_id: int):
     shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
-    tags = request.form.get("tags", "").strip()
+    tag_name = request.form.get("tag_name", "").strip()
+    color = request.form.get("color", "gray").strip()
+    
+    if not tag_name:
+        flash("Tag name cannot be empty.", "warning")
+        return redirect(url_for("index", shelf=shelf_id))
     
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("UPDATE books SET tags = ? WHERE id = ?", (tags, book_id))
+    try:
+        cur.execute("INSERT INTO book_tags (book_id, tag_name, color) VALUES (?, ?, ?)", (book_id, tag_name, color))
+        conn.commit()
+        flash(f"Tag '{tag_name}' added.", "success")
+    except sqlite3.IntegrityError:
+        flash("Tag already exists for this book.", "warning")
+    finally:
+        conn.close()
+    
+    return redirect(url_for("index", shelf=shelf_id))
+
+@app.route("/remove_tag/<int:book_id>/<tag_name>", methods=["POST"])
+def remove_tag(book_id: int, tag_name: str):
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM book_tags WHERE book_id = ? AND tag_name = ?", (book_id, tag_name))
     conn.commit()
     conn.close()
     
-    flash("Tags updated.", "success")
+    flash(f"Tag '{tag_name}' removed.", "success")
+    return redirect(url_for("index", shelf=shelf_id))
+
+@app.route("/delete_tag/<tag_name>", methods=["POST"])
+def delete_tag(tag_name: str):
+    """Permanently delete a tag from the entire library"""
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    return_to = request.form.get("return_to", "index")
+    
+    conn = get_db()
+    cur = conn.cursor()
+    # Delete all instances of this tag from all books
+    cur.execute("DELETE FROM book_tags WHERE tag_name = ?", (tag_name,))
+    conn.commit()
+    conn.close()
+    
+    flash(f"Tag '{tag_name}' deleted from library.", "success")
+    if return_to == "manage_tags":
+        return redirect(url_for("manage_tags", shelf=shelf_id))
+    return redirect(url_for("index", shelf=shelf_id))
+
+@app.route("/manage_tags", methods=["GET"])
+def manage_tags():
+    """Tag management page"""
+    shelf_id = request.args.get("shelf", type=int) or get_default_shelf_id()
+    
+    conn = get_db()
+    cur = conn.cursor()
+    
+    # Get active shelf
+    cur.execute("SELECT * FROM shelves WHERE id = ?", (shelf_id,))
+    active_shelf = cur.fetchone()
+    
+    # Get all unique tags with their colors and usage counts
+    cur.execute("""
+        SELECT tag_name, color, COUNT(DISTINCT book_id) as book_count
+        FROM book_tags
+        GROUP BY tag_name, color
+        ORDER BY tag_name
+    """)
+    tags_data = cur.fetchall()
+    
+    conn.close()
+    
+    shelves = get_shelves()
+    return render_template(
+        "manage_tags.html",
+        tags_data=tags_data,
+        shelves=shelves,
+        active_shelf=active_shelf
+    )
+
+@app.route("/update_all_tag_color/<tag_name>", methods=["POST"])
+def update_all_tag_color(tag_name: str):
+    """Update color for all instances of a tag"""
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    color = request.form.get("color", "gray").strip()
+    
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("UPDATE book_tags SET color = ? WHERE tag_name = ?", (color, tag_name))
+    conn.commit()
+    conn.close()
+    
+    flash(f"Updated color for all '{tag_name}' tags.", "success")
+    return redirect(url_for("manage_tags", shelf=shelf_id))
+
+@app.route("/update_tag_color/<int:book_id>/<tag_name>", methods=["POST"])
+def update_tag_color(book_id: int, tag_name: str):
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    color = request.form.get("color", "gray").strip()
+    
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("UPDATE book_tags SET color = ? WHERE book_id = ? AND tag_name = ?", (color, book_id, tag_name))
+    conn.commit()
+    conn.close()
+    
     return redirect(url_for("index", shelf=shelf_id))
 
 @app.route("/fetch_covers", methods=["POST"])

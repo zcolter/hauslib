@@ -287,6 +287,228 @@
     .shelf-icon {
       color: var(--primary);
     }
+    
+    /* Tag color classes */
+    .tag-blue {
+      background-color: #3b82f6 !important;
+      color: white !important;
+    }
+    
+    .tag-green {
+      background-color: #10b981 !important;
+      color: white !important;
+    }
+    
+    .tag-red {
+      background-color: #ef4444 !important;
+      color: white !important;
+    }
+    
+    .tag-yellow {
+      background-color: #f59e0b !important;
+      color: white !important;
+    }
+    
+    .tag-purple {
+      background-color: #8b5cf6 !important;
+      color: white !important;
+    }
+    
+    .tag-pink {
+      background-color: #ec4899 !important;
+      color: white !important;
+    }
+    
+    .tag-orange {
+      background-color: #f97316 !important;
+      color: white !important;
+    }
+    
+    .tag-gray {
+      background-color: #6b7280 !important;
+      color: white !important;
+    }
+    
+    /* Modern tag chip styles */
+    .tag-chip-wrapper {
+      position: relative;
+      display: inline-flex;
+    }
+    
+    .tag-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.5rem 1rem;
+      border-radius: 20px;
+      font-size: 0.875rem;
+      font-weight: 500;
+      border: 2px solid transparent;
+      transition: all 0.2s ease;
+      cursor: pointer;
+    }
+    
+    .tag-delete-form {
+      position: absolute;
+      top: -8px;
+      right: -8px;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+    
+    .tag-chip-wrapper:hover .tag-delete-form {
+      opacity: 1;
+    }
+    
+    .tag-delete-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: #ef4444;
+      color: white;
+      border: 2px solid var(--bg-card);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 0.7rem;
+      transition: all 0.2s ease;
+      box-shadow: 0 2px 8px rgba(239, 68, 68, 0.4);
+    }
+    
+    .tag-delete-btn:hover {
+      background: #dc2626;
+      transform: scale(1.1);
+      box-shadow: 0 4px 12px rgba(239, 68, 68, 0.6);
+    }
+    
+    .tag-chip:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    }
+    
+    .tag-chip-selected {
+      opacity: 1;
+    }
+    
+    .tag-chip-unselected {
+      opacity: 0.6;
+      background: rgba(255, 255, 255, 0.05) !important;
+    }
+    
+    .tag-chip-unselected:hover {
+      opacity: 1;
+    }
+    
+    /* Outline variants for unselected tags */
+    .tag-blue-outline { border-color: #3b82f6; color: #3b82f6; }
+    .tag-green-outline { border-color: #10b981; color: #10b981; }
+    .tag-red-outline { border-color: #ef4444; color: #ef4444; }
+    .tag-yellow-outline { border-color: #f59e0b; color: #f59e0b; }
+    .tag-purple-outline { border-color: #8b5cf6; color: #8b5cf6; }
+    .tag-pink-outline { border-color: #ec4899; color: #ec4899; }
+    .tag-orange-outline { border-color: #f97316; color: #f97316; }
+    .tag-gray-outline { border-color: #6b7280; color: #94a3b8; }
+    
+    /* Tag modal styling */
+    .tag-modal .modal-content {
+      border-radius: 20px;
+      border: none;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+    }
+    
+    .new-tag-section {
+      padding: 1.25rem;
+      background: rgba(99, 102, 241, 0.05);
+      border-radius: 12px;
+      border: 1px solid rgba(99, 102, 241, 0.2);
+    }
+    
+    /* Color picker buttons */
+    .color-picker-group {
+      display: flex;
+      gap: 0.25rem;
+    }
+    
+    .color-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      padding: 0;
+      border: 2px solid transparent;
+      transition: all 0.2s ease;
+      position: relative;
+    }
+    
+    .color-btn:hover {
+      transform: scale(1.15);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+    }
+    
+    .btn-check:checked + .color-btn {
+      border-color: white;
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.2);
+      transform: scale(1.1);
+    }
+    
+    .color-btn-blue { background: #3b82f6 !important; }
+    .color-btn-green { background: #10b981 !important; }
+    .color-btn-red { background: #ef4444 !important; }
+    .color-btn-yellow { background: #f59e0b !important; }
+    .color-btn-purple { background: #8b5cf6 !important; }
+    .color-btn-pink { background: #ec4899 !important; }
+    .color-btn-orange { background: #f97316 !important; }
+    .color-btn-gray { background: #6b7280 !important; }
+    
+    .btn-check:checked + .color-btn-blue { background: #3b82f6 !important; }
+    .btn-check:checked + .color-btn-green { background: #10b981 !important; }
+    .btn-check:checked + .color-btn-red { background: #ef4444 !important; }
+    .btn-check:checked + .color-btn-yellow { background: #f59e0b !important; }
+    .btn-check:checked + .color-btn-purple { background: #8b5cf6 !important; }
+    .btn-check:checked + .color-btn-pink { background: #ec4899 !important; }
+    .btn-check:checked + .color-btn-orange { background: #f97316 !important; }
+    .btn-check:checked + .color-btn-gray { background: #6b7280 !important; }
+    
+    /* Search modal styling */
+    .search-modal .modal-content {
+      border-radius: 20px;
+      border: none;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+      animation: slideDown 0.3s ease-out;
+    }
+    
+    @keyframes slideDown {
+      from {
+        transform: translateY(-50px);
+        opacity: 0;
+      }
+      to {
+        transform: translateY(0);
+        opacity: 1;
+      }
+    }
+    
+    .search-result-card {
+      animation: fadeInUp 0.3s ease-out;
+      animation-fill-mode: both;
+    }
+    
+    @keyframes fadeInUp {
+      from {
+        opacity: 0;
+        transform: translateY(20px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    
+    .search-result-card:nth-child(1) { animation-delay: 0.05s; }
+    .search-result-card:nth-child(2) { animation-delay: 0.1s; }
+    .search-result-card:nth-child(3) { animation-delay: 0.15s; }
+    .search-result-card:nth-child(4) { animation-delay: 0.2s; }
+    .search-result-card:nth-child(5) { animation-delay: 0.25s; }
+    .search-result-card:nth-child(6) { animation-delay: 0.3s; }
   </style>
 </head>
 <body>
@@ -322,9 +544,9 @@
     </ul>
 
     <!-- Search -->
-    <form class="d-flex ms-auto" action="{{ url_for('search') }}" method="post" role="search">
-      <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-      <input class="form-control me-2" type="search" name="query" placeholder="Search books…" value="{{ query or '' }}" required>
+    <form class="d-flex ms-auto" id="searchForm" role="search">
+      <input type="hidden" id="shelf_id" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
+      <input class="form-control me-2" type="search" id="searchQuery" name="query" placeholder="Search books…" required>
       <button class="btn btn-primary" type="submit"><i class="bi bi-search"></i></button>
     </form>
   </div>
@@ -348,7 +570,10 @@
       <i class="bi bi-collection-fill me-2 shelf-icon"></i>{{ active_shelf.name if active_shelf else 'Your Library' }}
     </h2>
     <div>
-      <form action="{{ url_for('fetch_covers') }}" method="post" class="d-inline">
+      <a href="{{ url_for('manage_tags', shelf=active_shelf.id if active_shelf else '') }}" class="btn btn-outline-secondary">
+        <i class="bi bi-tags me-1"></i>Manage Tags
+      </a>
+      <form action="{{ url_for('fetch_covers') }}" method="post" class="d-inline ms-2">
         <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
         <button type="submit" class="btn btn-outline-secondary">
           <i class="bi bi-cloud-download me-1"></i>Fetch Covers
@@ -416,12 +641,12 @@
             <h6 class="card-title mb-1">{{ b.title }}</h6>
             <div class="text-muted small mb-2">{{ b.author }}</div>
             <div class="small mb-2">{{ b.genre or '—' }}</div>
-            {% if b.tags %}
+            {% if book_tags.get(b.id) %}
               <div class="mb-2">
-                {% for tag in b.tags.split(',') %}
-                  <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', tag=tag.strip()) }}" 
-                     class="badge bg-secondary text-decoration-none" style="font-size: 0.7rem;">
-                    {{ tag.strip() }}
+                {% for tag_name, tag_color in book_tags.get(b.id, []) %}
+                  <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', tag=tag_name) }}" 
+                     class="badge tag-{{ tag_color }} text-decoration-none" style="font-size: 0.7rem;">
+                    {{ tag_name }}
                   </a>
                 {% endfor %}
               </div>
@@ -441,24 +666,103 @@
   <!-- Tag Edit Modals for each book -->
   {% for b in books %}
   <div class="modal fade" id="tagModal{{ b.id }}" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-sm">
-      <div class="modal-content">
-        <div class="modal-header">
-          <h5 class="modal-title">Edit Tags</h5>
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content tag-modal">
+        <div class="modal-header border-0 pb-0">
+          <div>
+            <h5 class="modal-title fw-bold mb-1">Manage Tags</h5>
+            <p class="text-muted small mb-0">{{ b.title }}</p>
+          </div>
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
         </div>
-        <form action="{{ url_for('update_tags', book_id=b.id) }}" method="post">
-          <div class="modal-body">
-            <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-            <label class="form-label small">Tags (comma-separated)</label>
-            <input type="text" class="form-control" name="tags" value="{{ b.tags or '' }}" placeholder="e.g. fiction, fantasy, favorite">
-            <div class="form-text">Separate tags with commas</div>
+        <div class="modal-body pt-3">
+          <!-- Available tags to select -->
+          {% if library_tags %}
+          <div class="mb-4">
+            <label class="form-label small fw-bold text-muted mb-2">
+              <i class="bi bi-collection me-1"></i>SELECT EXISTING TAGS
+            </label>
+            <div class="d-flex flex-wrap gap-2">
+              {% set current_tag_names = dict(book_tags.get(b.id, [])).keys() %}
+              {% for lib_tag_name, lib_tag_color in library_tags %}
+                <div class="tag-chip-wrapper">
+                  {% if lib_tag_name in current_tag_names %}
+                    <!-- Tag is on this book - show as selected with remove button -->
+                    <form action="{{ url_for('remove_tag', book_id=b.id, tag_name=lib_tag_name) }}" method="post" class="d-inline">
+                      <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
+                      <button type="submit" class="tag-chip tag-chip-selected tag-{{ lib_tag_color }}">
+                        <i class="bi bi-check-circle-fill me-1"></i>{{ lib_tag_name }}
+                        <i class="bi bi-x ms-1"></i>
+                      </button>
+                    </form>
+                  {% else %}
+                    <!-- Tag not on this book - show as unselected with add button -->
+                    <form action="{{ url_for('add_tag', book_id=b.id) }}" method="post" class="d-inline">
+                      <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
+                      <input type="hidden" name="tag_name" value="{{ lib_tag_name }}">
+                      <input type="hidden" name="color" value="{{ lib_tag_color }}">
+                      <button type="submit" class="tag-chip tag-chip-unselected tag-{{ lib_tag_color }}-outline">
+                        <i class="bi bi-plus-circle me-1"></i>{{ lib_tag_name }}
+                      </button>
+                    </form>
+                  {% endif %}
+                  <!-- Delete tag permanently button -->
+                  <form action="{{ url_for('delete_tag', tag_name=lib_tag_name) }}" method="post" class="tag-delete-form">
+                    <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
+                    <input type="hidden" name="return_to" value="index">
+                    <button type="submit" class="tag-delete-btn" title="Delete tag from library" onclick="return confirm('Delete &quot;{{ lib_tag_name }}&quot; from entire library?');">
+                      <i class="bi bi-trash3-fill"></i>
+                    </button>
+                  </form>
+                </div>
+              {% endfor %}
+            </div>
           </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
-            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+          {% endif %}
+          
+          <!-- Create new tag -->
+          <div class="new-tag-section">
+            <label class="form-label small fw-bold text-muted mb-2">
+              <i class="bi bi-plus-circle me-1"></i>CREATE NEW TAG
+            </label>
+            <form action="{{ url_for('add_tag', book_id=b.id) }}" method="post">
+              <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
+              <div class="mb-2">
+                <input type="text" class="form-control" name="tag_name" placeholder="Tag name" required>
+              </div>
+              <div class="d-flex gap-2 align-items-center">
+                <div class="color-picker-group flex-grow-1">
+                  <input type="radio" class="btn-check" name="color" value="blue" id="color-blue-{{ b.id }}" checked>
+                  <label class="btn color-btn color-btn-blue" for="color-blue-{{ b.id }}" title="Blue"></label>
+                  
+                  <input type="radio" class="btn-check" name="color" value="green" id="color-green-{{ b.id }}">
+                  <label class="btn color-btn color-btn-green" for="color-green-{{ b.id }}" title="Green"></label>
+                  
+                  <input type="radio" class="btn-check" name="color" value="red" id="color-red-{{ b.id }}">
+                  <label class="btn color-btn color-btn-red" for="color-red-{{ b.id }}" title="Red"></label>
+                  
+                  <input type="radio" class="btn-check" name="color" value="yellow" id="color-yellow-{{ b.id }}">
+                  <label class="btn color-btn color-btn-yellow" for="color-yellow-{{ b.id }}" title="Yellow"></label>
+                  
+                  <input type="radio" class="btn-check" name="color" value="purple" id="color-purple-{{ b.id }}">
+                  <label class="btn color-btn color-btn-purple" for="color-purple-{{ b.id }}" title="Purple"></label>
+                  
+                  <input type="radio" class="btn-check" name="color" value="pink" id="color-pink-{{ b.id }}">
+                  <label class="btn color-btn color-btn-pink" for="color-pink-{{ b.id }}" title="Pink"></label>
+                  
+                  <input type="radio" class="btn-check" name="color" value="orange" id="color-orange-{{ b.id }}">
+                  <label class="btn color-btn color-btn-orange" for="color-orange-{{ b.id }}" title="Orange"></label>
+                  
+                  <input type="radio" class="btn-check" name="color" value="gray" id="color-gray-{{ b.id }}">
+                  <label class="btn color-btn color-btn-gray" for="color-gray-{{ b.id }}" title="Gray"></label>
+                </div>
+                <button type="submit" class="btn btn-primary px-4">
+                  <i class="bi bi-plus-lg"></i>
+                </button>
+              </div>
+            </form>
           </div>
-        </form>
+        </div>
       </div>
     </div>
   </div>
@@ -525,6 +829,121 @@
   </div>
 </div>
 
+<!-- Search Results Modal -->
+<div class="modal fade" id="searchModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+  <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content search-modal">
+      <div class="modal-header border-0 pb-2">
+        <div class="w-100">
+          <h5 class="modal-title fw-bold mb-2">
+            <i class="bi bi-search me-2"></i>Search Results
+          </h5>
+          <p class="text-muted small mb-0" id="searchQueryDisplay"></p>
+        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body" style="max-height: 70vh; overflow-y: auto;">
+        <div id="searchResults">
+          <div class="text-center py-5">
+            <div class="spinner-border text-primary" role="status">
+              <span class="visually-hidden">Searching...</span>
+            </div>
+            <p class="text-muted mt-3">Searching...</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+// Modern search with AJAX
+const searchForm = document.getElementById('searchForm');
+const searchModal = new bootstrap.Modal(document.getElementById('searchModal'));
+const searchResults = document.getElementById('searchResults');
+const searchQueryDisplay = document.getElementById('searchQueryDisplay');
+
+searchForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  
+  const query = document.getElementById('searchQuery').value.trim();
+  const shelfId = document.getElementById('shelf_id').value;
+  
+  if (!query) return;
+  
+  // Show modal with loading state
+  searchQueryDisplay.textContent = `Searching for "${query}"...`;
+  searchResults.innerHTML = `
+    <div class="text-center py-5">
+      <div class="spinner-border text-primary" role="status">
+        <span class="visually-hidden">Searching...</span>
+      </div>
+      <p class="text-muted mt-3">Searching...</p>
+    </div>
+  `;
+  searchModal.show();
+  
+  // Perform search
+  try {
+    const formData = new FormData();
+    formData.append('query', query);
+    formData.append('shelf_id', shelfId);
+    
+    const response = await fetch('{{ url_for("search_api") }}', {
+      method: 'POST',
+      body: formData
+    });
+    
+    const data = await response.json();
+    
+    searchQueryDisplay.textContent = `Found ${data.results.length} result${data.results.length !== 1 ? 's' : ''} for "${query}"`;
+    
+    if (data.results.length === 0) {
+      searchResults.innerHTML = `
+        <div class="text-center py-5">
+          <i class="bi bi-inbox" style="font-size: 4rem; color: var(--text-secondary);"></i>
+          <p class="text-muted mt-3 mb-0">No books found. Try a different search.</p>
+        </div>
+      `;
+    } else {
+      searchResults.innerHTML = `
+        <div class="row g-3">
+          ${data.results.map(book => `
+            <div class="col-6 col-sm-4 col-md-3 col-lg-2">
+              <div class="card h-100 search-result-card">
+                <img src="${book.cover_url || 'https://via.placeholder.com/400x600?text=No+Cover'}" class="card-img-top" alt="Cover">
+                <div class="card-body d-flex flex-column">
+                  <h6 class="card-title mb-1">${book.title}</h6>
+                  <div class="text-muted small mb-2">${book.author}</div>
+                  <div class="small mb-3">${book.genre}</div>
+                  <form action="{{ url_for('add') }}" method="post" class="mt-auto">
+                    <input type="hidden" name="shelf_id" value="${shelfId}">
+                    <input type="hidden" name="isbn" value="${book.isbn}">
+                    <input type="hidden" name="title" value="${book.title}">
+                    <input type="hidden" name="author" value="${book.author}">
+                    <input type="hidden" name="genre" value="${book.genre}">
+                    <input type="hidden" name="cover_url" value="${book.cover_url || ''}">
+                    <button class="btn btn-success w-100" type="submit">
+                      <i class="bi bi-plus-circle me-1"></i>Add
+                    </button>
+                  </form>
+                </div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+  } catch (error) {
+    searchResults.innerHTML = `
+      <div class="text-center py-5">
+        <i class="bi bi-exclamation-triangle" style="font-size: 4rem; color: #ef4444;"></i>
+        <p class="text-muted mt-3 mb-0">Search failed. Please try again.</p>
+      </div>
+    `;
+  }
+});
+</script>
 </body>
 </html>
