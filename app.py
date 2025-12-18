@@ -15,9 +15,12 @@ GOOGLE_BOOKS_API_KEY = os.getenv("GOOGLE_BOOKS_API_KEY", "")
 if not GOOGLE_BOOKS_API_KEY:
     print("[WARN] GOOGLE_BOOKS_API_KEY is not set; API search may fail.")
 
+# Database path - use absolute path to ensure consistency
+DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "library.db")
+
 # ---------------- DB helpers ----------------
 def get_db():
-    conn = sqlite3.connect("library.db")
+    conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -129,6 +132,7 @@ def get_default_shelf_id():
 @app.route("/", methods=["GET"])
 def index():
     shelf_id = request.args.get("shelf", type=int) or get_default_shelf_id()
+    sort_by = request.args.get("sort", "recent")  # recent, title, author
 
     conn = get_db()
     cur = conn.cursor()
@@ -140,17 +144,26 @@ def index():
         flash("Shelf not found. Showing Library.", "warning")
         return redirect(url_for("index"))
 
-    cur.execute("""
+    # Determine sort order
+    if sort_by == "title":
+        order_clause = "ORDER BY b.title ASC"
+    elif sort_by == "author":
+        # Extract last name for sorting (last word in author field)
+        order_clause = "ORDER BY SUBSTR(b.author, INSTR(b.author, ' ') + 1) ASC, b.author ASC"
+    else:  # recent
+        order_clause = "ORDER BY b.id DESC"
+
+    cur.execute(f"""
         SELECT b.* FROM books b
         JOIN shelf_items si ON si.book_id = b.id
         WHERE si.shelf_id = ?
-        ORDER BY b.id DESC
+        {order_clause}
     """, (shelf_id,))
     books = cur.fetchall()
     conn.close()
 
     shelves = get_shelves()
-    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf)
+    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by)
 
 @app.route("/search", methods=["POST"])
 def search():
@@ -258,6 +271,144 @@ def delete_from_shelf(book_id: int):
     flash("Removed from shelf.", "success")
     return redirect(url_for("index", shelf=shelf_id))
 
+def fetch_cover_for_book(title, author):
+    """Fetch cover URL from Google Books API"""
+    query = f"{title} {author}"
+    url = (
+        "https://www.googleapis.com/books/v1/volumes"
+        f"?q={requests.utils.quote(query)}&printType=books&maxResults=1&key={GOOGLE_BOOKS_API_KEY}"
+    )
+    try:
+        r = requests.get(url, timeout=10)
+        if r.ok:
+            data = r.json()
+            items = data.get("items", [])
+            if items:
+                parsed = parse_gbook_item(items[0])
+                return parsed.get("cover_url", "")
+    except Exception:
+        pass
+    return ""
+
+@app.route("/import_csv", methods=["POST"])
+def import_csv():
+    import csv
+    import io
+    from datetime import datetime
+    
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    
+    if 'csv_file' not in request.files:
+        flash("No file provided.", "danger")
+        return redirect(url_for("index", shelf=shelf_id))
+    
+    file = request.files['csv_file']
+    if file.filename == '':
+        flash("No file selected.", "danger")
+        return redirect(url_for("index", shelf=shelf_id))
+    
+    if not file.filename.endswith('.csv'):
+        flash("Please upload a CSV file.", "danger")
+        return redirect(url_for("index", shelf=shelf_id))
+    
+    try:
+        # Read CSV file
+        stream = io.StringIO(file.stream.read().decode("UTF8"), newline=None)
+        csv_reader = csv.DictReader(stream)
+        
+        conn = get_db()
+        cur = conn.cursor()
+        added_count = 0
+        skipped_count = 0
+        books_to_fetch = []
+        
+        for row in csv_reader:
+            # Parse CSV columns
+            title = row.get('Title', '').strip()
+            author_first = row.get('Author F.', '').strip()
+            author_last = row.get('Author L. Name', '').strip()
+            
+            # Combine author name
+            author_parts = [author_first, author_last]
+            author = ' '.join(p for p in author_parts if p)
+            
+            # Skip if missing required fields
+            if not title or not author:
+                skipped_count += 1
+                continue
+            
+            # Check if book already exists
+            cur.execute("SELECT id FROM books WHERE title = ? AND author = ?", (title, author))
+            existing = cur.fetchone()
+            
+            if existing:
+                book_id = existing[0]
+            else:
+                # Insert new book
+                cur.execute(
+                    "INSERT INTO books (title, author, status, added_date) VALUES (?, ?, 'unread', ?)",
+                    (title, author, datetime.now().strftime('%Y-%m-%d'))
+                )
+                book_id = cur.lastrowid
+                added_count += 1
+                books_to_fetch.append((book_id, title, author))
+            
+            # Link to shelf
+            cur.execute("INSERT OR IGNORE INTO shelf_items(shelf_id, book_id) VALUES (?,?)", (shelf_id, book_id))
+        
+        conn.commit()
+        
+        # Fetch covers for newly added books
+        for book_id, title, author in books_to_fetch:
+            cover_url = fetch_cover_for_book(title, author)
+            if cover_url:
+                cur.execute("UPDATE books SET cover_url = ? WHERE id = ?", (cover_url, book_id))
+        
+        conn.commit()
+        conn.close()
+        
+        if added_count > 0:
+            flash(f"Successfully imported {added_count} book{'s' if added_count != 1 else ''} with covers.{' Skipped ' + str(skipped_count) + ' invalid row(s).' if skipped_count > 0 else ''}", "success")
+        else:
+            flash(f"No new books imported.{' Skipped ' + str(skipped_count) + ' invalid row(s).' if skipped_count > 0 else ''}", "warning")
+        
+    except Exception as e:
+        flash(f"Error importing CSV: {str(e)}", "danger")
+    
+    return redirect(url_for("index", shelf=shelf_id))
+
+@app.route("/fetch_covers", methods=["POST"])
+def fetch_covers():
+    """Fetch covers for all books that don't have them"""
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    
+    conn = get_db()
+    cur = conn.cursor()
+    
+    # Get books without covers
+    cur.execute("SELECT id, title, author FROM books WHERE cover_url IS NULL OR cover_url = ''")
+    books_without_covers = cur.fetchall()
+    conn.close()
+    
+    updated_count = 0
+    for book in books_without_covers:
+        book_id, title, author = book[0], book[1], book[2]
+        cover_url = fetch_cover_for_book(title, author)
+        if cover_url:
+            # Open new connection for each update to avoid locking
+            conn = get_db()
+            cur = conn.cursor()
+            cur.execute("UPDATE books SET cover_url = ? WHERE id = ?", (cover_url, book_id))
+            conn.commit()
+            conn.close()
+            updated_count += 1
+    
+    if updated_count > 0:
+        flash(f"Updated {updated_count} book{'s' if updated_count != 1 else ''} with cover images.", "success")
+    else:
+        flash("No covers found for books missing them.", "info")
+    
+    return redirect(url_for("index", shelf=shelf_id))
+
 if __name__ == "__main__":
-    # Dev server
     app.run(debug=True, host="0.0.0.0", port=5000)

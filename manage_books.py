@@ -1,7 +1,6 @@
 import sqlite3
 import datetime
 
-# Connect to the SQLite database
 conn = sqlite3.connect('library.db')
 cursor = conn.cursor()
 
@@ -47,7 +46,6 @@ def display_books():
         print(f"ISBN: {book[8]}")
         print("-" * 40)
 
-# Example usage: Add a book and display all books
 add_book(
     title="The Great Gatsby",
     author="F. Scott Fitzgerald",
@@ -58,8 +56,6 @@ add_book(
     isbn="978-3-16-148410-0"
 )
 
-# Display all books
 display_books()
 
-# Close the connection when done
 conn.close()
