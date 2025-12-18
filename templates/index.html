@@ -75,7 +75,6 @@
       opacity: 1;
     }
     
-    /* Show on mobile/touch devices */
     @media (hover: none) {
       .remove-btn {
         opacity: 0.8;
@@ -362,7 +361,7 @@
   </div>
 
   <!-- Sort controls -->
-  <div class="mb-4">
+  <div class="mb-3">
     <div class="btn-group" role="group" aria-label="Sort options">
       <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='recent') }}" 
          class="btn btn-sm {{ 'btn-primary' if sort_by == 'recent' else 'btn-outline-primary' }}">
@@ -378,6 +377,27 @@
       </a>
     </div>
   </div>
+
+  <!-- Tag filter -->
+  {% if all_tags %}
+  <div class="mb-4">
+    <div class="d-flex align-items-center flex-wrap gap-2">
+      <span class="text-muted small me-2"><i class="bi bi-tags me-1"></i>Filter by tag:</span>
+      {% if tag_filter %}
+        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by) }}" 
+           class="btn btn-sm btn-outline-secondary">
+          <i class="bi bi-x-circle me-1"></i>Clear
+        </a>
+      {% endif %}
+      {% for tag in all_tags %}
+        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag) }}" 
+           class="btn btn-sm {{ 'btn-primary' if tag == tag_filter else 'btn-outline-secondary' }}">
+          {{ tag }}
+        </a>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
 
   <!-- Books on active shelf -->
   {% if books %}
@@ -395,7 +415,20 @@
           <div class="card-body d-flex flex-column">
             <h6 class="card-title mb-1">{{ b.title }}</h6>
             <div class="text-muted small mb-2">{{ b.author }}</div>
-            <div class="small">{{ b.genre or '—' }}</div>
+            <div class="small mb-2">{{ b.genre or '—' }}</div>
+            {% if b.tags %}
+              <div class="mb-2">
+                {% for tag in b.tags.split(',') %}
+                  <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', tag=tag.strip()) }}" 
+                     class="badge bg-secondary text-decoration-none" style="font-size: 0.7rem;">
+                    {{ tag.strip() }}
+                  </a>
+                {% endfor %}
+              </div>
+            {% endif %}
+            <button class="btn btn-sm btn-outline-secondary mt-auto" data-bs-toggle="modal" data-bs-target="#tagModal{{ b.id }}" style="font-size: 0.75rem;">
+              <i class="bi bi-tags me-1"></i>Tags
+            </button>
           </div>
         </div>
       </div>
@@ -404,6 +437,32 @@
   {% else %}
     <p class="text-muted">This shelf is empty. Search above to add books.</p>
   {% endif %}
+
+  <!-- Tag Edit Modals for each book -->
+  {% for b in books %}
+  <div class="modal fade" id="tagModal{{ b.id }}" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">Edit Tags</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <form action="{{ url_for('update_tags', book_id=b.id) }}" method="post">
+          <div class="modal-body">
+            <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
+            <label class="form-label small">Tags (comma-separated)</label>
+            <input type="text" class="form-control" name="tags" value="{{ b.tags or '' }}" placeholder="e.g. fiction, fantasy, favorite">
+            <div class="form-text">Separate tags with commas</div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
 
   <!-- Search results -->
   {% if results %}

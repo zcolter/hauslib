@@ -133,6 +133,7 @@ def get_default_shelf_id():
 def index():
     shelf_id = request.args.get("shelf", type=int) or get_default_shelf_id()
     sort_by = request.args.get("sort", "recent")  # recent, title, author
+    tag_filter = request.args.get("tag", "").strip()
 
     conn = get_db()
     cur = conn.cursor()
@@ -153,17 +154,40 @@ def index():
     else:  # recent
         order_clause = "ORDER BY b.id DESC"
 
-    cur.execute(f"""
-        SELECT b.* FROM books b
-        JOIN shelf_items si ON si.book_id = b.id
-        WHERE si.shelf_id = ?
-        {order_clause}
-    """, (shelf_id,))
+    # Build query with optional tag filter
+    if tag_filter:
+        cur.execute(f"""
+            SELECT b.* FROM books b
+            JOIN shelf_items si ON si.book_id = b.id
+            WHERE si.shelf_id = ? AND (b.tags LIKE ? OR b.tags LIKE ? OR b.tags LIKE ? OR b.tags = ?)
+            {order_clause}
+        """, (shelf_id, f"{tag_filter},%", f"%, {tag_filter},%", f"%, {tag_filter}", tag_filter))
+    else:
+        cur.execute(f"""
+            SELECT b.* FROM books b
+            JOIN shelf_items si ON si.book_id = b.id
+            WHERE si.shelf_id = ?
+            {order_clause}
+        """, (shelf_id,))
+    
     books = cur.fetchall()
+    
+    # Get all unique tags from books on this shelf
+    cur.execute("""
+        SELECT DISTINCT b.tags FROM books b
+        JOIN shelf_items si ON si.book_id = b.id
+        WHERE si.shelf_id = ? AND b.tags IS NOT NULL AND b.tags != ''
+    """, (shelf_id,))
+    all_tags = set()
+    for row in cur.fetchall():
+        if row[0]:
+            for tag in row[0].split(","):
+                all_tags.add(tag.strip())
+    
     conn.close()
 
     shelves = get_shelves()
-    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by)
+    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, all_tags=sorted(all_tags))
 
 @app.route("/search", methods=["POST"])
 def search():
@@ -375,6 +399,20 @@ def import_csv():
     except Exception as e:
         flash(f"Error importing CSV: {str(e)}", "danger")
     
+    return redirect(url_for("index", shelf=shelf_id))
+
+@app.route("/update_tags/<int:book_id>", methods=["POST"])
+def update_tags(book_id: int):
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    tags = request.form.get("tags", "").strip()
+    
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("UPDATE books SET tags = ? WHERE id = ?", (tags, book_id))
+    conn.commit()
+    conn.close()
+    
+    flash("Tags updated.", "success")
     return redirect(url_for("index", shelf=shelf_id))
 
 @app.route("/fetch_covers", methods=["POST"])
