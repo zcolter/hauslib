@@ -3,12 +3,13 @@ import sqlite3
 import requests
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
 from dotenv import load_dotenv
+from werkzeug.utils import secure_filename
 
 # Load .env (GOOGLE_BOOKS_API_KEY, etc.)
 load_dotenv()
 
 app = Flask(__name__)
-app.secret_key = "dev"  # unchanged
+app.secret_key = "dev"
 
 # ---- API key from env ----
 GOOGLE_BOOKS_API_KEY = os.getenv("GOOGLE_BOOKS_API_KEY", "")
@@ -17,6 +18,18 @@ if not GOOGLE_BOOKS_API_KEY:
 
 # Database path - use absolute path to ensure consistency
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "library.db")
+
+# Upload configuration
+UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'uploads')
+ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'webp'}
+app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
+
+# Ensure upload folder exists
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+def allowed_file(filename):
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 # ---------------- DB helpers ----------------
 def get_db():
@@ -220,12 +233,13 @@ def index():
 def search():
     shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
     query = request.form.get("query", "").strip()
+    edition = request.form.get("edition", "US").strip()
     results = []
 
     if query:
         url = (
             "https://www.googleapis.com/books/v1/volumes"
-            f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country=US&maxResults=12&key={GOOGLE_BOOKS_API_KEY}"
+            f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country={edition}&maxResults=12&key={GOOGLE_BOOKS_API_KEY}"
         )
         try:
             r = requests.get(url, timeout=10)
@@ -262,12 +276,13 @@ def search():
 def search_api():
     """API endpoint for AJAX search"""
     query = request.form.get("query", "").strip()
+    edition = request.form.get("edition", "US").strip()
     results = []
 
     if query:
         url = (
             "https://www.googleapis.com/books/v1/volumes"
-            f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country=US&maxResults=12&key={GOOGLE_BOOKS_API_KEY}"
+            f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country={edition}&maxResults=12&key={GOOGLE_BOOKS_API_KEY}"
         )
         try:
             r = requests.get(url, timeout=10)
@@ -287,6 +302,7 @@ def add():
     author = request.form.get("author")
     genre = request.form.get("genre")
     cover_url = request.form.get("cover_url") or ""
+    edition = request.form.get("edition", "US")
 
     if not (isbn and title and author):
         flash("Missing book data.", "warning")
@@ -303,13 +319,13 @@ def add():
         if row:
             book_id = row[0]
             cur.execute(
-                "UPDATE books SET title=?, author=?, genre=?, cover_url=? WHERE id=?",
-                (title, author, genre, cover_url or "", book_id),
+                "UPDATE books SET title=?, author=?, genre=?, cover_url=?, edition=? WHERE id=?",
+                (title, author, genre, cover_url or "", edition, book_id),
             )
         else:
             cur.execute(
-                "INSERT INTO books (title, author, genre, status, cover_url, isbn) VALUES (?, ?, ?, 'unread', ?, ?)",
-                (title, author, genre, cover_url, isbn),
+                "INSERT INTO books (title, author, genre, status, cover_url, isbn, edition) VALUES (?, ?, ?, 'unread', ?, ?, ?)",
+                (title, author, genre, cover_url, isbn, edition),
             )
             book_id = cur.lastrowid
     else:
@@ -319,8 +335,8 @@ def add():
             book_id = row[0]
         else:
             cur.execute(
-                "INSERT INTO books (title, author, genre, status, cover_url) VALUES (?, ?, ?, 'unread', ?)",
-                (title, author, genre, cover_url),
+                "INSERT INTO books (title, author, genre, status, cover_url, edition) VALUES (?, ?, ?, 'unread', ?, ?)",
+                (title, author, genre, cover_url, edition),
             )
             book_id = cur.lastrowid
 
@@ -593,6 +609,114 @@ def fetch_covers():
     else:
         flash("No covers found for books missing them.", "info")
     
+    return redirect(url_for("index", shelf=shelf_id))
+
+@app.route("/upload_cover/<int:book_id>", methods=["POST"])
+def upload_cover(book_id: int):
+    """Upload a custom cover image for a book"""
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    
+    # Check if file was uploaded
+    if 'cover_file' not in request.files:
+        flash("No file uploaded.", "danger")
+        return redirect(url_for("index", shelf=shelf_id))
+    
+    file = request.files['cover_file']
+    
+    # Check if file was selected
+    if file.filename == '':
+        flash("No file selected.", "danger")
+        return redirect(url_for("index", shelf=shelf_id))
+    
+    # Validate file type
+    if file and allowed_file(file.filename):
+        # Create secure filename with book_id to avoid conflicts
+        ext = file.filename.rsplit('.', 1)[1].lower()
+        filename = f"book_{book_id}.{ext}"
+        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        
+        # Save file
+        file.save(filepath)
+        
+        # Update database with new cover URL
+        cover_url = f"/static/uploads/{filename}"
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("UPDATE books SET cover_url = ? WHERE id = ?", (cover_url, book_id))
+        conn.commit()
+        conn.close()
+        
+        flash("Custom cover uploaded successfully!", "success")
+    else:
+        flash("Invalid file type. Please upload an image (PNG, JPG, JPEG, GIF, or WebP).", "danger")
+    
+    return redirect(url_for("index", shelf=shelf_id))
+
+@app.route("/switch_edition/<int:book_id>", methods=["POST"])
+def switch_edition(book_id: int):
+    """Switch a book to a different edition (US, GB, etc.) by fetching new data"""
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    new_edition = request.form.get("edition", "US").strip()
+    
+    conn = get_db()
+    cur = conn.cursor()
+    
+    # Get current book data
+    cur.execute("SELECT title, author, isbn, edition FROM books WHERE id = ?", (book_id,))
+    book = cur.fetchone()
+    
+    if not book:
+        flash("Book not found.", "danger")
+        conn.close()
+        return redirect(url_for("index", shelf=shelf_id))
+    
+    title, author, current_isbn, current_edition = book[0], book[1], book[2], book[3]
+    
+    # If already on this edition, just refresh
+    if current_edition == new_edition:
+        flash(f"Already on {new_edition} edition. Refreshing data...", "info")
+    
+    # Always search for the book in the specified edition to get fresh data
+    query = f"{title} {author}"
+    url = (
+        "https://www.googleapis.com/books/v1/volumes"
+        f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country={new_edition}&maxResults=5&key={GOOGLE_BOOKS_API_KEY}"
+    )
+    
+    try:
+        r = requests.get(url, timeout=10)
+        if r.ok:
+            data = r.json()
+            items = data.get("items", [])
+            if items:
+                # Use the first result
+                parsed = parse_gbook_item(items[0])
+                
+                # Always update with fresh data from the API
+                new_cover = parsed.get("cover_url", "")
+                new_genre = parsed.get("genre", "Unknown")
+                new_isbn = parsed.get("isbn", "")
+                
+                cur.execute("""
+                    UPDATE books 
+                    SET cover_url = ?, genre = ?, isbn = ?, edition = ?
+                    WHERE id = ?
+                """, (new_cover, new_genre, new_isbn, new_edition, book_id))
+                
+                conn.commit()
+                
+                if new_cover:
+                    flash(f"Switched to {new_edition} edition with updated cover and details.", "success")
+                else:
+                    flash(f"Switched to {new_edition} edition (no cover found).", "success")
+            else:
+                flash(f"No {new_edition} edition found for this book.", "warning")
+        else:
+            flash(f"API error when searching for {new_edition} edition.", "danger")
+    except Exception as e:
+        flash(f"Error fetching {new_edition} edition: {str(e)}", "danger")
+    
+    conn.close()
     return redirect(url_for("index", shelf=shelf_id))
 
 if __name__ == "__main__":

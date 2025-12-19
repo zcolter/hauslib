@@ -12,3 +12,5 @@ ENV/
 Thumbs.db
 .vscode/
 .idea/
+# User uploads
+static/uploads/
