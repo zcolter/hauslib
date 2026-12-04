@@ -1,26 +1,124 @@
+import io
 import os
+import re
+import sys
+import time
 import sqlite3
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime
 import requests
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
+from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, send_file
 from dotenv import load_dotenv
+from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 # Load .env (GOOGLE_BOOKS_API_KEY, etc.)
-load_dotenv()
+load_dotenv(os.getenv("HAUSLIB_ENV_FILE"))
 
 app = Flask(__name__)
-app.secret_key = "dev"
+app.secret_key = os.getenv("SECRET_KEY") or os.urandom(32).hex()
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=60 * 60 * 24 * 30,
+)
+
+# ---- Access control: optional member (edit) + admin passwords ----
+PUBLIC_ENDPOINTS = {"login", "logout", "static"}
+VIEW_ONLY_ENDPOINTS = {"index"}
+PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-Ip", "Cf-Connecting-Ip", "Tailscale-User-Login")
+
+def app_password_hash() -> str:
+    return get_setting("app_password_hash", os.getenv("APP_PASSWORD_HASH", ""))
+
+def admin_password_hash() -> str:
+    return get_setting("admin_password_hash", os.getenv("ADMIN_PASSWORD_HASH", ""))
+
+def public_view() -> bool:
+    return get_setting("public_view", os.getenv("PUBLIC_VIEW", "no")).lower() == "yes"
+
+def is_local_request() -> bool:
+    # Tunnels also connect from 127.0.0.1 but add forwarding headers
+    return request.remote_addr in ("127.0.0.1", "::1") and not any(h in request.headers for h in PROXY_HEADERS)
+
+def is_admin() -> bool:
+    return session.get("role") == "admin" or is_local_request()
+
+def can_edit() -> bool:
+    return not app_password_hash() or session.get("role") in ("member", "admin") or is_local_request()
+
+@app.before_request
+def require_login():
+    if request.endpoint in PUBLIC_ENDPOINTS:
+        return None
+    if request.endpoint and request.endpoint.startswith("admin"):
+        if is_admin():
+            return None
+        if not admin_password_hash():
+            return render_template("admin_locked.html"), 403
+        return redirect(url_for("login", next=request.full_path if request.method == "GET" else None, admin=1))
+    if can_edit():
+        return None
+    if public_view() and request.method == "GET" and request.endpoint in VIEW_ONLY_ENDPOINTS:
+        return None
+    if request.endpoint in ("lookup_isbn_route", "api_add", "search_api"):
+        return jsonify({"error": "Log in to add books."}), 401
+    return redirect(url_for("login", next=request.full_path if request.method == "GET" else None))
+
+@app.context_processor
+def inject_auth():
+    return {
+        "auth_enabled": bool(app_password_hash() or admin_password_hash()),
+        "logged_in": "role" in session,
+        "can_edit": can_edit(),
+        "is_admin": is_admin(),
+    }
+
+_failed_logins = {"count": 0}
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if not (app_password_hash() or admin_password_hash()):
+        return redirect(url_for("index"))
+    error = None
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        role = None
+        if admin_password_hash() and check_password_hash(admin_password_hash(), password):
+            role = "admin"
+        elif app_password_hash() and check_password_hash(app_password_hash(), password):
+            role = "member"
+        if role:
+            session.clear()
+            session["role"] = role
+            session.permanent = True
+            _failed_logins["count"] = 0
+            nxt = request.form.get("next", "")
+            return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for("index"))
+        _failed_logins["count"] += 1
+        time.sleep(min(_failed_logins["count"], 10))
+        error = "Wrong password."
+    return render_template("login.html", error=error, next=request.args.get("next", ""),
+                           admin=request.args.get("admin") == "1")
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return redirect(url_for("index"))
 
 # ---- API key from env ----
 GOOGLE_BOOKS_API_KEY = os.getenv("GOOGLE_BOOKS_API_KEY", "")
 if not GOOGLE_BOOKS_API_KEY:
-    print("[WARN] GOOGLE_BOOKS_API_KEY is not set; API search may fail.")
+    print("[INFO] No GOOGLE_BOOKS_API_KEY; searching Open Library.", file=sys.stderr)
 
-# Database path - use absolute path to ensure consistency
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "library.db")
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Database path - HAUSLIB_DB overrides (Pi keeps data outside the checkout)
+DB_PATH = os.getenv("HAUSLIB_DB") or os.path.join(APP_DIR, "library.db")
 
 # Upload configuration
-UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'uploads')
+UPLOAD_FOLDER = os.path.join(APP_DIR, 'static', 'uploads')
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'webp'}
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
@@ -88,6 +186,25 @@ def ensure_schema():
     )
     """)
 
+    # Settings
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT
+    )
+    """)
+
+    # Migrations
+    cur.execute("PRAGMA table_info(books)")
+    book_cols = [row[1] for row in cur.fetchall()]
+    if "edition" not in book_cols:
+        cur.execute("ALTER TABLE books ADD COLUMN edition TEXT DEFAULT 'US'")
+    if "added_via" not in book_cols:
+        cur.execute("ALTER TABLE books ADD COLUMN added_via TEXT")
+        cur.execute("UPDATE books SET added_via = 'import' WHERE added_date IS NOT NULL")
+    if "release_date" not in book_cols:
+        cur.execute("ALTER TABLE books ADD COLUMN release_date TEXT")
+
     # Ensure defaults
     cur.execute("INSERT OR IGNORE INTO shelves(name) VALUES ('Library')")
     cur.execute("INSERT OR IGNORE INTO shelves(name) VALUES ('Wishlist')")
@@ -107,6 +224,31 @@ def ensure_schema():
     conn.close()
 
 ensure_schema()
+
+DEFAULT_LIBRARY_NAME = os.getenv("LIBRARY_NAME", "My Library")
+
+def get_setting(key: str, default: str = "") -> str:
+    conn = get_db()
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    conn.close()
+    return row[0] if row and row[0] is not None else default
+
+def set_setting(key: str, value: str | None):
+    conn = get_db()
+    conn.execute("INSERT INTO settings(key, value) VALUES (?, ?) "
+                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+    conn.commit()
+    conn.close()
+
+def get_library_name() -> str:
+    return get_setting("library_name") or DEFAULT_LIBRARY_NAME
+
+def google_api_key() -> str:
+    return get_setting("google_books_api_key") or GOOGLE_BOOKS_API_KEY
+
+@app.context_processor
+def inject_library_name():
+    return {"library_name": get_library_name()}
 
 # --------------- utils ----------------
 def best_cover(url: str | None) -> str:
@@ -137,6 +279,188 @@ def parse_gbook_item(item):
         "cover_url": best_cover(image),
     }
 
+def google_books(query: str, edition: str = "US", max_results: int = 12) -> list[dict]:
+    params = {
+        "q": query,
+        "langRestrict": "en",
+        "printType": "books",
+        "country": edition,
+        "maxResults": max_results,
+    }
+    if not google_api_key():
+        return []
+    params["key"] = google_api_key()
+    try:
+        r = requests.get("https://www.googleapis.com/books/v1/volumes", params=params, timeout=10)
+        if not r.ok:
+            print(f"[WARN] Google Books HTTP {r.status_code}", file=sys.stderr)
+            return []
+        return [parse_gbook_item(item) for item in r.json().get("items", [])]
+    except Exception as e:
+        print(f"[WARN] Google Books request failed: {e}")
+        return []
+
+def open_library_search(query: str, max_results: int = 12) -> list[dict]:
+    try:
+        r = requests.get(
+            "https://openlibrary.org/search.json",
+            params={"q": query, "limit": max_results, "fields": "title,author_name,isbn,cover_i,subject,key"},
+            timeout=10,
+        )
+        if not r.ok:
+            return []
+        results = []
+        for doc in r.json().get("docs", []):
+            isbns = doc.get("isbn") or []
+            isbn = next((i for i in isbns if len(i) == 13), isbns[0] if isbns else doc.get("key", ""))
+            cover = f"https://covers.openlibrary.org/b/id/{doc['cover_i']}-L.jpg" if doc.get("cover_i") else ""
+            results.append({
+                "isbn": isbn,
+                "title": doc.get("title", "Untitled"),
+                "author": ", ".join(doc.get("author_name") or []) or "Unknown Author",
+                "genre": ", ".join((doc.get("subject") or [])[:2]) or "Unknown",
+                "cover_url": cover,
+            })
+        return results
+    except Exception:
+        return []
+
+def normalize_title(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower().replace("&", "and")
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return re.sub(r"^(the|a|an) ", "", s)
+
+def title_variants(title: str) -> list[str]:
+    # "Vanishing Half, The" / "Finlay Donovan 1: Killing It" -> searchable titles
+    t = (title or "").strip()
+    m = re.match(r"^(.*?),\s*(the|a|an)\b(.*)$", t, re.I)
+    if m:
+        t = f"{m.group(2)} {m.group(1)}{m.group(3)}"
+    variants = [t]
+    if ":" in t:
+        head, tail = t.split(":", 1)
+        variants += [tail.strip(), head.strip()]
+    variants.append(re.sub(r"\s*\d+\s*:", "", t))
+    return list(dict.fromkeys(v for v in variants if v))
+
+def author_surname(author: str) -> str:
+    author = (author or "").split(",")[0] if "," in (author or "") else (author or "")
+    parts = author.split()
+    return parts[-1] if parts else ""
+
+def find_book_match(title: str, author: str) -> dict | None:
+    # Exact title match only, so a wrong cover is never used
+    surname = author_surname(author)
+    for variant in title_variants(title):
+        for params in ({"title": variant, "author": surname}, {"title": variant}):
+            try:
+                r = requests.get(
+                    "https://openlibrary.org/search.json",
+                    params={**params, "limit": 5, "fields": "title,author_name,isbn,cover_i,subject"},
+                    timeout=10,
+                )
+                docs = r.json().get("docs", []) if r.ok else []
+            except Exception:
+                docs = []
+            for doc in docs:
+                authors = " ".join(doc.get("author_name") or []).lower()
+                if normalize_title(doc.get("title")) != normalize_title(variant) or not doc.get("cover_i"):
+                    continue
+                if surname and surname.lower() not in authors:
+                    continue
+                isbns = doc.get("isbn") or []
+                return {
+                    "isbn": next((i for i in isbns if len(i) == 13), ""),
+                    "cover_url": f"https://covers.openlibrary.org/b/id/{doc['cover_i']}-L.jpg",
+                }
+    for result in google_books(f"intitle:{title_variants(title)[0]} inauthor:{surname}", max_results=5):
+        if normalize_title(result["title"]) in map(normalize_title, title_variants(title)) and result["cover_url"]:
+            return result
+    return None
+
+def search_books(query: str, edition: str = "US", max_results: int = 12) -> list[dict]:
+    return google_books(query, edition, max_results) or open_library_search(query, max_results)
+
+def normalize_isbn(raw: str) -> str | None:
+    s = re.sub(r"[^0-9Xx]", "", raw or "").upper()
+    if len(s) == 13 and s.isdigit():
+        return s
+    if len(s) == 10 and s[:9].isdigit():
+        return s
+    return None
+
+def isbn10_to_13(isbn10: str) -> str:
+    core = "978" + isbn10[:9]
+    total = sum(int(d) * (1 if i % 2 == 0 else 3) for i, d in enumerate(core))
+    return core + str((10 - total % 10) % 10)
+
+def open_library_cover_for_isbn(isbn: str) -> str:
+    url = f"https://covers.openlibrary.org/b/isbn/{isbn}-L.jpg"
+    try:
+        r = requests.head(url + "?default=false", timeout=10, allow_redirects=True)
+        return url if r.ok else ""
+    except Exception:
+        return ""
+
+def lookup_isbn(isbn: str) -> dict | None:
+    isbn13 = isbn10_to_13(isbn) if len(isbn) == 10 else isbn
+    for result in google_books(f"isbn:{isbn}", max_results=1):
+        result["isbn"] = isbn13
+        result["cover_url"] = result["cover_url"] or open_library_cover_for_isbn(isbn13)
+        return result
+    try:
+        r = requests.get(
+            "https://openlibrary.org/api/books",
+            params={"bibkeys": f"ISBN:{isbn}", "format": "json", "jscmd": "data"},
+            timeout=10,
+        )
+        data = r.json() if r.ok else {}
+    except Exception:
+        data = {}
+    book = data.get(f"ISBN:{isbn}")
+    if not book:
+        return None
+    subjects = [s.get("name", "") for s in book.get("subjects", [])][:2]
+    return {
+        "isbn": isbn13,
+        "title": book.get("title", "Untitled"),
+        "author": ", ".join(a.get("name", "") for a in book.get("authors", [])) or "Unknown Author",
+        "genre": ", ".join(subjects) or "Unknown",
+        "cover_url": (book.get("cover") or {}).get("large", ""),
+    }
+
+def add_book_to_shelf(shelf_id, isbn, title, author, genre, cover_url, edition="US", added_via="search", release_date=None):
+    conn = get_db()
+    cur = conn.cursor()
+    book_id = None
+    if isbn:
+        cur.execute("SELECT id FROM books WHERE isbn = ?", (isbn,))
+        row = cur.fetchone()
+        if row:
+            book_id = row[0]
+            cur.execute(
+                "UPDATE books SET title=?, author=?, genre=?, cover_url=?, edition=? WHERE id=?",
+                (title, author, genre, cover_url or "", edition, book_id),
+            )
+    if book_id is None:
+        cur.execute("SELECT id FROM books WHERE title = ? AND author = ?", (title, author))
+        row = cur.fetchone()
+        if row:
+            book_id = row[0]
+        else:
+            cur.execute(
+                "INSERT INTO books (title, author, genre, status, added_date, added_via, cover_url, isbn, edition, release_date) "
+                "VALUES (?, ?, ?, 'unread', date('now', 'localtime'), ?, ?, ?, ?, ?)",
+                (title, author, genre, added_via, cover_url, isbn or None, edition, release_date or None),
+            )
+            book_id = cur.lastrowid
+
+    cur.execute("INSERT OR IGNORE INTO shelf_items(shelf_id, book_id) VALUES (?,?)", (shelf_id, book_id))
+    already = cur.rowcount == 0
+    conn.commit()
+    conn.close()
+    return book_id, already
+
 def get_shelves():
     conn = get_db()
     cur = conn.cursor()
@@ -159,6 +483,7 @@ def index():
     shelf_id = request.args.get("shelf", type=int) or get_default_shelf_id()
     sort_by = request.args.get("sort", "recent")  # recent, title, author
     tag_filter = request.args.get("tag", "").strip()
+    via_filter = request.args.get("via", "").strip()
 
     conn = get_db()
     cur = conn.cursor()
@@ -173,29 +498,28 @@ def index():
     # Determine sort order
     if sort_by == "title":
         order_clause = "ORDER BY b.title ASC"
+    elif sort_by == "added":
+        order_clause = "ORDER BY b.added_date IS NULL, b.added_date DESC, b.id DESC"
     elif sort_by == "author":
         # Extract last name for sorting (last word in author field)
         order_clause = "ORDER BY SUBSTR(b.author, INSTR(b.author, ' ') + 1) ASC, b.author ASC"
     else:  # recent
         order_clause = "ORDER BY b.id DESC"
 
-    # Build query with optional tag filter
+    where, params = ["si.shelf_id = ?"], [shelf_id]
     if tag_filter:
-        cur.execute(f"""
-            SELECT DISTINCT b.* FROM books b
-            JOIN shelf_items si ON si.book_id = b.id
-            JOIN book_tags bt ON bt.book_id = b.id
-            WHERE si.shelf_id = ? AND bt.tag_name = ?
-            {order_clause}
-        """, (shelf_id, tag_filter))
-    else:
-        cur.execute(f"""
-            SELECT b.* FROM books b
-            JOIN shelf_items si ON si.book_id = b.id
-            WHERE si.shelf_id = ?
-            {order_clause}
-        """, (shelf_id,))
-    
+        where.append("EXISTS (SELECT 1 FROM book_tags bt WHERE bt.book_id = b.id AND bt.tag_name = ?)")
+        params.append(tag_filter)
+    if via_filter:
+        where.append("COALESCE(b.added_via, 'unknown') = ?")
+        params.append(via_filter)
+    cur.execute(f"""
+        SELECT b.* FROM books b
+        JOIN shelf_items si ON si.book_id = b.id
+        WHERE {" AND ".join(where)}
+        {order_clause}
+    """, params)
+
     books = cur.fetchall()
     
     # Get all unique tags from books on this shelf
@@ -206,6 +530,14 @@ def index():
         ORDER BY bt.tag_name
     """, (shelf_id,))
     all_tags = [row[0] for row in cur.fetchall()]
+
+    cur.execute("""
+        SELECT COALESCE(b.added_via, 'unknown') AS via, COUNT(*) FROM books b
+        JOIN shelf_items si ON si.book_id = b.id
+        WHERE si.shelf_id = ?
+        GROUP BY via ORDER BY via
+    """, (shelf_id,))
+    via_counts = cur.fetchall()
     
     # Get ALL unique tags in the library for tag selection
     cur.execute("""
@@ -227,7 +559,7 @@ def index():
     conn.close()
 
     shelves = get_shelves()
-    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags)
+    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, via_filter=via_filter, via_counts=via_counts, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags, today=date.today().isoformat())
 
 @app.route("/search", methods=["POST"])
 def search():
@@ -237,17 +569,7 @@ def search():
     results = []
 
     if query:
-        url = (
-            "https://www.googleapis.com/books/v1/volumes"
-            f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country={edition}&maxResults=12&key={GOOGLE_BOOKS_API_KEY}"
-        )
-        try:
-            r = requests.get(url, timeout=10)
-            data = r.json() if r.ok else {}
-            for item in data.get("items", []):
-                results.append(parse_gbook_item(item))
-        except Exception:
-            flash("Search failed. Try again.", "danger")
+        results = search_books(query, edition)
 
     conn = get_db()
     cur = conn.cursor()
@@ -280,17 +602,7 @@ def search_api():
     results = []
 
     if query:
-        url = (
-            "https://www.googleapis.com/books/v1/volumes"
-            f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country={edition}&maxResults=12&key={GOOGLE_BOOKS_API_KEY}"
-        )
-        try:
-            r = requests.get(url, timeout=10)
-            data = r.json() if r.ok else {}
-            for item in data.get("items", []):
-                results.append(parse_gbook_item(item))
-        except Exception:
-            pass
+        results = search_books(query, edition)
 
     return jsonify({"results": results})
 
@@ -308,44 +620,51 @@ def add():
         flash("Missing book data.", "warning")
         return redirect(url_for("index", shelf=shelf_id))
 
-    conn = get_db()
-    cur = conn.cursor()
-
-    # upsert into books
-    book_id = None
-    if isbn:
-        cur.execute("SELECT id FROM books WHERE isbn = ?", (isbn,))
-        row = cur.fetchone()
-        if row:
-            book_id = row[0]
-            cur.execute(
-                "UPDATE books SET title=?, author=?, genre=?, cover_url=?, edition=? WHERE id=?",
-                (title, author, genre, cover_url or "", edition, book_id),
-            )
-        else:
-            cur.execute(
-                "INSERT INTO books (title, author, genre, status, cover_url, isbn, edition) VALUES (?, ?, ?, 'unread', ?, ?, ?)",
-                (title, author, genre, cover_url, isbn, edition),
-            )
-            book_id = cur.lastrowid
-    else:
-        cur.execute("SELECT id FROM books WHERE title = ? AND author = ?", (title, author))
-        row = cur.fetchone()
-        if row:
-            book_id = row[0]
-        else:
-            cur.execute(
-                "INSERT INTO books (title, author, genre, status, cover_url, edition) VALUES (?, ?, ?, 'unread', ?, ?)",
-                (title, author, genre, cover_url, edition),
-            )
-            book_id = cur.lastrowid
-
-    # link to shelf
-    cur.execute("INSERT OR IGNORE INTO shelf_items(shelf_id, book_id) VALUES (?,?)", (shelf_id, book_id))
-
-    conn.commit()
-    conn.close()
+    add_book_to_shelf(shelf_id, isbn, title, author, genre, cover_url, edition)
     flash("Book added to shelf.", "success")
+    return redirect(url_for("index", shelf=shelf_id))
+
+@app.route("/add_manual", methods=["POST"])
+def add_manual():
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    title = request.form.get("title", "").strip()
+    author = request.form.get("author", "").strip()
+    if not (title and author):
+        flash("Title and author are required.", "warning")
+        return redirect(url_for("index", shelf=shelf_id))
+
+    release_date = request.form.get("release_date", "").strip() or None
+    if release_date:
+        try:
+            datetime.strptime(release_date, "%Y-%m-%d")
+        except ValueError:
+            release_date = None
+
+    isbn = normalize_isbn(request.form.get("isbn", ""))
+    if isbn and len(isbn) == 10:
+        isbn = isbn10_to_13(isbn)
+    cover_url = request.form.get("cover_url", "").strip()
+    if cover_url and not cover_url.startswith(("https://", "http://")):
+        cover_url = ""
+    if not cover_url and isbn:
+        cover_url = open_library_cover_for_isbn(isbn)
+
+    book_id, _ = add_book_to_shelf(
+        shelf_id, isbn, title, author, request.form.get("genre", "").strip() or None,
+        cover_url, added_via="manual", release_date=release_date,
+    )
+
+    file = request.files.get("cover_file")
+    if file and file.filename and allowed_file(file.filename):
+        ext = file.filename.rsplit('.', 1)[1].lower()
+        filename = f"book_{book_id}.{ext}"
+        file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
+        conn = get_db()
+        conn.execute("UPDATE books SET cover_url = ? WHERE id = ?", (f"/static/uploads/{filename}", book_id))
+        conn.commit()
+        conn.close()
+
+    flash(f"Added \"{title}\".", "success")
     return redirect(url_for("index", shelf=shelf_id))
 
 @app.route("/delete/<int:book_id>", methods=["POST"])
@@ -361,22 +680,14 @@ def delete_from_shelf(book_id: int):
 
 def fetch_cover_for_book(title, author):
     """Fetch cover URL from Google Books API"""
-    query = f"{title} {author}"
-    url = (
-        "https://www.googleapis.com/books/v1/volumes"
-        f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country=US&maxResults=1&key={GOOGLE_BOOKS_API_KEY}"
-    )
-    try:
-        r = requests.get(url, timeout=10)
-        if r.ok:
-            data = r.json()
-            items = data.get("items", [])
-            if items:
-                parsed = parse_gbook_item(items[0])
-                return parsed.get("cover_url", "")
-    except Exception:
-        pass
+    match = find_book_match(title, author)
+    return match["cover_url"] if match else ""
     return ""
+
+def fetch_covers_parallel(books) -> dict:
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        urls = pool.map(lambda b: fetch_cover_for_book(b[1], b[2]), books)
+        return {b[0]: url for b, url in zip(books, urls) if url}
 
 @app.route("/import_csv", methods=["POST"])
 def import_csv():
@@ -434,7 +745,7 @@ def import_csv():
             else:
                 # Insert new book
                 cur.execute(
-                    "INSERT INTO books (title, author, status, added_date) VALUES (?, ?, 'unread', ?)",
+                    "INSERT INTO books (title, author, status, added_date, added_via) VALUES (?, ?, 'unread', ?, 'import')",
                     (title, author, datetime.now().strftime('%Y-%m-%d'))
                 )
                 book_id = cur.lastrowid
@@ -447,10 +758,8 @@ def import_csv():
         conn.commit()
         
         # Fetch covers for newly added books
-        for book_id, title, author in books_to_fetch:
-            cover_url = fetch_cover_for_book(title, author)
-            if cover_url:
-                cur.execute("UPDATE books SET cover_url = ? WHERE id = ?", (cover_url, book_id))
+        for book_id, cover_url in fetch_covers_parallel(books_to_fetch).items():
+            cur.execute("UPDATE books SET cover_url = ? WHERE id = ?", (cover_url, book_id))
         
         conn.commit()
         conn.close()
@@ -586,28 +895,25 @@ def fetch_covers():
     conn = get_db()
     cur = conn.cursor()
     
-    # Get books without covers
-    cur.execute("SELECT id, title, author FROM books WHERE cover_url IS NULL OR cover_url = ''")
+    if request.form.get("rematch"):
+        # Everything except uploaded covers
+        cur.execute("SELECT id, title, author FROM books WHERE cover_url IS NULL OR cover_url NOT LIKE '/static/%'")
+    else:
+        cur.execute("SELECT id, title, author FROM books WHERE cover_url IS NULL OR cover_url = ''")
     books_without_covers = cur.fetchall()
     conn.close()
     
-    updated_count = 0
-    for book in books_without_covers:
-        book_id, title, author = book[0], book[1], book[2]
-        cover_url = fetch_cover_for_book(title, author)
-        if cover_url:
-            # Open new connection for each update to avoid locking
-            conn = get_db()
-            cur = conn.cursor()
-            cur.execute("UPDATE books SET cover_url = ? WHERE id = ?", (cover_url, book_id))
-            conn.commit()
-            conn.close()
-            updated_count += 1
+    covers = fetch_covers_parallel([(b[0], b[1], b[2]) for b in books_without_covers])
+    conn = get_db()
+    conn.executemany("UPDATE books SET cover_url = ? WHERE id = ?", [(url, bid) for bid, url in covers.items()])
+    conn.commit()
+    conn.close()
+    updated_count = len(covers)
     
     if updated_count > 0:
         flash(f"Updated {updated_count} book{'s' if updated_count != 1 else ''} with cover images.", "success")
     else:
-        flash("No covers found for books missing them.", "info")
+        flash("No new covers found. Books without an exact title match keep their current cover.", "info")
     
     return redirect(url_for("index", shelf=shelf_id))
 
@@ -677,47 +983,217 @@ def switch_edition(book_id: int):
         flash(f"Already on {new_edition} edition. Refreshing data...", "info")
     
     # Always search for the book in the specified edition to get fresh data
-    query = f"{title} {author}"
-    url = (
-        "https://www.googleapis.com/books/v1/volumes"
-        f"?q={requests.utils.quote(query)}&langRestrict=en&printType=books&country={new_edition}&maxResults=5&key={GOOGLE_BOOKS_API_KEY}"
-    )
-    
-    try:
-        r = requests.get(url, timeout=10)
-        if r.ok:
-            data = r.json()
-            items = data.get("items", [])
-            if items:
-                # Use the first result
-                parsed = parse_gbook_item(items[0])
-                
-                # Always update with fresh data from the API
-                new_cover = parsed.get("cover_url", "")
-                new_genre = parsed.get("genre", "Unknown")
-                new_isbn = parsed.get("isbn", "")
-                
-                cur.execute("""
-                    UPDATE books 
-                    SET cover_url = ?, genre = ?, isbn = ?, edition = ?
-                    WHERE id = ?
-                """, (new_cover, new_genre, new_isbn, new_edition, book_id))
-                
-                conn.commit()
-                
-                if new_cover:
-                    flash(f"Switched to {new_edition} edition with updated cover and details.", "success")
-                else:
-                    flash(f"Switched to {new_edition} edition (no cover found).", "success")
+    items = google_books(f"{title} {author}", new_edition, max_results=5)
+    if items:
+        # Use the first result
+        parsed = items[0]
+        new_cover = parsed.get("cover_url", "")
+        new_genre = parsed.get("genre", "Unknown")
+        new_isbn = parsed.get("isbn", "")
+
+        try:
+            cur.execute("""
+                UPDATE books
+                SET cover_url = ?, genre = ?, isbn = ?, edition = ?
+                WHERE id = ?
+            """, (new_cover, new_genre, new_isbn, new_edition, book_id))
+            conn.commit()
+            if new_cover:
+                flash(f"Switched to {new_edition} edition with updated cover and details.", "success")
             else:
-                flash(f"No {new_edition} edition found for this book.", "warning")
-        else:
-            flash(f"API error when searching for {new_edition} edition.", "danger")
-    except Exception as e:
-        flash(f"Error fetching {new_edition} edition: {str(e)}", "danger")
-    
+                flash(f"Switched to {new_edition} edition (no cover found).", "success")
+        except sqlite3.IntegrityError:
+            flash(f"That {new_edition} edition is already in your library as another book.", "warning")
+    else:
+        flash(f"No {new_edition} edition found (or the Google Books quota is used up).", "warning")
+
     conn.close()
     return redirect(url_for("index", shelf=shelf_id))
 
+@app.route("/rename_library", methods=["POST"])
+def rename_library():
+    name = request.form.get("library_name", "").strip()[:60]
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    if not name:
+        flash("Library name can't be empty.", "warning")
+        return redirect(url_for("index", shelf=shelf_id))
+    set_setting("library_name", name)
+    flash(f"Library renamed to \"{name}\".", "success")
+    return redirect(url_for("index", shelf=shelf_id))
+
+# --------------- admin ----------------
+@app.route("/admin", methods=["GET"])
+def admin():
+    conn = get_db()
+    stats = {
+        "books": conn.execute("SELECT COUNT(*) FROM books").fetchone()[0],
+        "shelves": conn.execute("SELECT COUNT(*) FROM shelves").fetchone()[0],
+        "tags": conn.execute("SELECT COUNT(DISTINCT tag_name) FROM book_tags").fetchone()[0],
+    }
+    conn.close()
+    return render_template(
+        "admin.html",
+        stats=stats,
+        has_app_password=bool(app_password_hash()),
+        has_admin_password=bool(admin_password_hash()),
+        public_view=public_view(),
+        has_google_key=bool(google_api_key()),
+        local=is_local_request(),
+        db_path=DB_PATH,
+    )
+
+@app.route("/admin/settings", methods=["POST"])
+def admin_settings():
+    action = request.form.get("action")
+    if action == "name":
+        name = request.form.get("library_name", "").strip()[:60]
+        if name:
+            set_setting("library_name", name)
+            flash("Library name saved.", "success")
+    elif action == "app_password":
+        pw = request.form.get("password", "")
+        if request.form.get("remove"):
+            set_setting("app_password_hash", "")
+            flash("Password removed. Anyone who can reach the library can now edit it.", "warning")
+        elif len(pw) >= 8:
+            set_setting("app_password_hash", generate_password_hash(pw))
+            flash("Library password saved.", "success")
+        else:
+            flash("Passwords need at least 8 characters.", "danger")
+    elif action == "admin_password":
+        pw = request.form.get("password", "")
+        if len(pw) >= 8:
+            set_setting("admin_password_hash", generate_password_hash(pw))
+            flash("Admin password saved.", "success")
+        else:
+            flash("Passwords need at least 8 characters.", "danger")
+    elif action == "public_view":
+        set_setting("public_view", "yes" if request.form.get("public_view") else "no")
+        flash("Visitor setting saved.", "success")
+    elif action == "google_key":
+        set_setting("google_books_api_key", request.form.get("google_key", "").strip())
+        flash("Google Books key saved.", "success")
+    return redirect(url_for("admin"))
+
+@app.route("/admin/backup", methods=["GET"])
+def admin_backup():
+    import tempfile
+    tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    tmp.close()
+    src = sqlite3.connect(DB_PATH)
+    dst = sqlite3.connect(tmp.name)
+    src.backup(dst)
+    src.close()
+    dst.close()
+    with open(tmp.name, "rb") as f:
+        data = io.BytesIO(f.read())
+    os.unlink(tmp.name)
+    return send_file(data, as_attachment=True, download_name=f"library-{date.today().isoformat()}.db",
+                     mimetype="application/vnd.sqlite3")
+
+# --------------- barcode scanning ----------------
+@app.route("/lookup_isbn", methods=["GET"])
+def lookup_isbn_route():
+    isbn = normalize_isbn(request.args.get("isbn", ""))
+    if not isbn:
+        return jsonify({"error": "That barcode isn't an ISBN. Book barcodes start with 978 or 979."}), 400
+
+    candidates = {isbn, isbn10_to_13(isbn) if len(isbn) == 10 else isbn}
+    conn = get_db()
+    cur = conn.cursor()
+    placeholders = ",".join("?" * len(candidates))
+    cur.execute(f"""
+        SELECT b.*, GROUP_CONCAT(s.name, ', ') AS shelf_names FROM books b
+        LEFT JOIN shelf_items si ON si.book_id = b.id
+        LEFT JOIN shelves s ON s.id = si.shelf_id
+        WHERE b.isbn IN ({placeholders})
+        GROUP BY b.id
+    """, tuple(candidates))
+    row = cur.fetchone()
+    conn.close()
+    if row:
+        book = {k: row[k] for k in ("isbn", "title", "author", "genre", "cover_url")}
+        return jsonify({"book": book, "shelves": row["shelf_names"] or ""})
+
+    book = lookup_isbn(isbn)
+    if not book:
+        return jsonify({"error": f"No book found for ISBN {isbn}. Try searching by title instead."}), 404
+    return jsonify({"book": book, "shelves": ""})
+
+@app.route("/api/add", methods=["POST"])
+def api_add():
+    shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    isbn = request.form.get("isbn")
+    title = request.form.get("title")
+    author = request.form.get("author")
+    if not (title and author):
+        return jsonify({"error": "Missing book data."}), 400
+    _, already = add_book_to_shelf(
+        shelf_id, isbn, title, author,
+        request.form.get("genre"), request.form.get("cover_url") or "",
+        request.form.get("edition", "US"),
+        added_via=request.form.get("added_via", "scan"),
+    )
+    return jsonify({"ok": True, "already": already, "title": title})
+
+def admin_cli(argv: list[str]) -> int:
+    import getpass
+    usage = """usage: python app.py admin <command>
+  set-admin-password      set the admin password (for /admin from other devices)
+  set-password            set the library password (needed to edit)
+  remove-password         remove the library password (anyone on the network can edit)
+  public-view yes|no      let visitors browse without logging in
+  set-name "Name"         rename the library
+  status                  show current settings
+  hash-password           read a password on stdin, print its hash (used by setup scripts)"""
+    if not argv:
+        print(usage)
+        return 1
+    cmd, args = argv[0], argv[1:]
+    def ask_password() -> str | None:
+        pw = getpass.getpass("New password (8+ characters): ")
+        if len(pw) < 8:
+            print("Too short.")
+            return None
+        if getpass.getpass("Again: ") != pw:
+            print("Didn't match.")
+            return None
+        return pw
+    if cmd == "hash-password":
+        import sys
+        print(generate_password_hash(sys.stdin.readline().rstrip("\n")))
+    elif cmd in ("set-admin-password", "set-password"):
+        pw = ask_password()
+        if not pw:
+            return 1
+        set_setting("admin_password_hash" if cmd == "set-admin-password" else "app_password_hash", generate_password_hash(pw))
+        print("Saved.")
+    elif cmd == "remove-password":
+        set_setting("app_password_hash", "")
+        print("Library password removed.")
+    elif cmd == "public-view" and args and args[0] in ("yes", "no"):
+        set_setting("public_view", args[0])
+        print(f"Public view: {args[0]}")
+    elif cmd == "set-name" and args:
+        set_setting("library_name", " ".join(args)[:60])
+        print(f"Library name: {get_library_name()}")
+    elif cmd == "status":
+        print(f"Library name:      {get_library_name()}")
+        print(f"Database:          {DB_PATH}")
+        print(f"Library password:  {'set' if app_password_hash() else 'none (anyone on the network can edit)'}")
+        print(f"Admin password:    {'set' if admin_password_hash() else 'none (/admin only works on this machine)'}")
+        print(f"Visitors browse:   {'yes' if public_view() else 'no'}")
+        print(f"Google Books key:  {'set' if google_api_key() else 'none (using Open Library)'}")
+    else:
+        print(usage)
+        return 1
+    return 0
+
 if __name__ == "__main__":
-    app.run(debug=True, host="0.0.0.0", port=5000)
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "admin":
+        raise SystemExit(admin_cli(sys.argv[2:]))
+    # Debug (Werkzeug debugger) only on localhost
+    debug = os.getenv("FLASK_DEBUG") == "1"
+    host = "127.0.0.1" if debug else os.getenv("HOST", "0.0.0.0")
+    app.run(debug=debug, host=host, port=int(os.getenv("PORT", "8080")))
