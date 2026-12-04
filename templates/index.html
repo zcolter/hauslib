@@ -3,637 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ active_shelf.name if active_shelf else 'My Library' }}</title>
+  <title>{{ active_shelf.name if active_shelf else 'Library' }} · {{ library_name }}</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-  <style>
-    :root {
-      --primary: #6366f1;
-      --primary-dark: #4f46e5;
-      --bg-main: #0f172a;
-      --bg-card: #1e293b;
-      --text-primary: #f1f5f9;
-      --text-secondary: #94a3b8;
-      --border: #334155;
-    }
-    
-    body { 
-      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-      min-height: 100vh;
-      color: var(--text-primary);
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-    }
-    
-    .navbar { 
-      background: rgba(236, 72, 153, 0.9) !important;
-      backdrop-filter: blur(10px);
-      border-bottom: 1px solid rgba(236, 72, 153, 0.3);
-      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
-    }
-    
-    .navbar-brand {
-      font-weight: 700;
-      font-size: 1.4rem;
-      color: white !important;
-    }
-    
-    .card { 
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      overflow: visible;
-      transition: all 0.3s ease;
-      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
-      position: relative;
-    }
-    
-    .card:hover { 
-      transform: translateY(-4px);
-      box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--primary);
-    }
-    
-    .remove-btn {
-      position: absolute;
-      top: 8px;
-      right: 8px;
-      width: 32px;
-      height: 32px;
-      padding: 0;
-      border-radius: 50%;
-      background: rgba(15, 23, 42, 0.9);
-      border: 1px solid rgba(239, 68, 68, 0.5);
-      color: #ef4444;
-      opacity: 0;
-      transition: all 0.2s ease;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      z-index: 10;
-    }
-    
-    .card:hover .remove-btn {
-      opacity: 1;
-    }
-    
-    @media (hover: none) {
-      .remove-btn {
-        opacity: 0.8;
-      }
-    }
-    
-    .remove-btn:hover {
-      background: #ef4444;
-      color: white;
-      border-color: #ef4444;
-      transform: scale(1.1);
-    }
-    
-    .card-img-top { 
-      height: 280px;
-      object-fit: cover;
-      transition: transform 0.3s ease;
-      border-radius: 12px 12px 0 0;
-      overflow: hidden;
-    }
-    
-    .card:hover .card-img-top {
-      transform: scale(1.05);
-    }
-    
-    .card-body {
-      background: var(--bg-card);
-    }
-    
-    .card-title {
-      color: var(--text-primary);
-      font-weight: 600;
-      font-size: 0.95rem;
-      line-height: 1.3;
-    }
-    
-    .section-title { 
-      font-weight: 700;
-      letter-spacing: -0.5px;
-      font-size: 2rem;
-      background: linear-gradient(135deg, var(--text-primary) 0%, var(--text-secondary) 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      background-clip: text;
-    }
-    
-    .btn-primary {
-      background: var(--primary);
-      border: none;
-      font-weight: 500;
-      padding: 0.5rem 1.25rem;
-      border-radius: 8px;
-      transition: all 0.2s ease;
-    }
-    
-    .btn-primary:hover {
-      background: var(--primary-dark);
-      transform: translateY(-1px);
-      box-shadow: 0 4px 12px rgba(99, 102, 241, 0.4);
-    }
-    
-    .btn-outline-primary {
-      border: 1px solid var(--primary);
-      color: var(--primary);
-      background: transparent;
-      font-weight: 500;
-      padding: 0.5rem 1.25rem;
-      border-radius: 8px;
-      transition: all 0.2s ease;
-    }
-    
-    .btn-outline-primary:hover {
-      background: var(--primary);
-      color: white;
-      transform: translateY(-1px);
-    }
-    
-    .btn-outline-secondary {
-      border: 1px solid var(--border);
-      color: var(--text-secondary);
-      background: transparent;
-      font-weight: 500;
-      border-radius: 8px;
-    }
-    
-    .btn-outline-secondary:hover {
-      background: var(--bg-card);
-      border-color: var(--text-secondary);
-      color: var(--text-primary);
-    }
-    
-    .btn-outline-danger {
-      border: 1px solid #ef4444;
-      color: #ef4444;
-      background: transparent;
-      border-radius: 8px;
-      font-size: 0.85rem;
-      padding: 0.4rem 0.8rem;
-    }
-    
-    .btn-outline-danger:hover {
-      background: #ef4444;
-      color: white;
-    }
-    
-    .btn-success {
-      background: #10b981;
-      border: none;
-      border-radius: 8px;
-      font-size: 0.85rem;
-      padding: 0.4rem 0.8rem;
-    }
-    
-    .btn-success:hover {
-      background: #059669;
-    }
-    
-    .form-control {
-      background: rgba(30, 41, 59, 0.6);
-      border: 1px solid var(--border);
-      color: var(--text-primary);
-      border-radius: 8px;
-    }
-    
-    .form-control:focus {
-      background: var(--bg-card);
-      border-color: var(--primary);
-      color: var(--text-primary);
-      box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
-    }
-    
-    .form-control::placeholder {
-      color: var(--text-secondary);
-    }
-    
-    .alert {
-      border-radius: 10px;
-      border: none;
-    }
-    
-    .alert-success {
-      background: rgba(16, 185, 129, 0.1);
-      color: #10b981;
-      border-left: 3px solid #10b981;
-    }
-    
-    .alert-danger {
-      background: rgba(239, 68, 68, 0.1);
-      color: #ef4444;
-      border-left: 3px solid #ef4444;
-    }
-    
-    .alert-warning {
-      background: rgba(245, 158, 11, 0.1);
-      color: #f59e0b;
-      border-left: 3px solid #f59e0b;
-    }
-    
-    .alert-info {
-      background: rgba(59, 130, 246, 0.1);
-      color: #3b82f6;
-      border-left: 3px solid #3b82f6;
-    }
-    
-    .dropdown-menu {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0.5rem;
-    }
-    
-    .dropdown-item {
-      color: var(--text-secondary);
-      border-radius: 6px;
-      transition: all 0.2s ease;
-    }
-    
-    .dropdown-item:hover {
-      background: rgba(99, 102, 241, 0.1);
-      color: var(--text-primary);
-    }
-    
-    .dropdown-item.active {
-      background: var(--primary);
-      color: white;
-    }
-    
-    .modal-content {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-    }
-    
-    .modal-header {
-      border-bottom: 1px solid var(--border);
-    }
-    
-    .modal-footer {
-      border-top: 1px solid var(--border);
-    }
-    
-    .btn-close {
-      filter: brightness(0) invert(1);
-      opacity: 0.8;
-    }
-    
-    .btn-close:hover {
-      opacity: 1;
-    }
-    
-    .btn-group .btn {
-      font-size: 0.875rem;
-    }
-    
-    .text-muted {
-      color: var(--text-secondary) !important;
-    }
-    
-    .shelf-icon {
-      color: var(--primary);
-    }
-    
-    /* Tag color classes */
-    .tag-blue {
-      background-color: #3b82f6 !important;
-      color: white !important;
-    }
-    
-    .tag-green {
-      background-color: #10b981 !important;
-      color: white !important;
-    }
-    
-    .tag-red {
-      background-color: #ef4444 !important;
-      color: white !important;
-    }
-    
-    .tag-yellow {
-      background-color: #f59e0b !important;
-      color: white !important;
-    }
-    
-    .tag-purple {
-      background-color: #8b5cf6 !important;
-      color: white !important;
-    }
-    
-    .tag-pink {
-      background-color: #ec4899 !important;
-      color: white !important;
-    }
-    
-    .tag-orange {
-      background-color: #f97316 !important;
-      color: white !important;
-    }
-    
-    .tag-gray {
-      background-color: #6b7280 !important;
-      color: white !important;
-    }
-    
-    /* Modern tag chip styles */
-    .tag-chip-wrapper {
-      position: relative;
-      display: inline-flex;
-    }
-    
-    .tag-chip {
-      display: inline-flex;
-      align-items: center;
-      padding: 0.5rem 1rem;
-      border-radius: 20px;
-      font-size: 0.875rem;
-      font-weight: 500;
-      border: 2px solid transparent;
-      transition: all 0.2s ease;
-      cursor: pointer;
-    }
-    
-    .tag-delete-form {
-      position: absolute;
-      top: -8px;
-      right: -8px;
-      opacity: 0;
-      transition: opacity 0.2s ease;
-    }
-    
-    .tag-chip-wrapper:hover .tag-delete-form {
-      opacity: 1;
-    }
-    
-    .tag-delete-btn {
-      width: 24px;
-      height: 24px;
-      border-radius: 50%;
-      background: #ef4444;
-      color: white;
-      border: 2px solid var(--bg-card);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      font-size: 0.7rem;
-      transition: all 0.2s ease;
-      box-shadow: 0 2px 8px rgba(239, 68, 68, 0.4);
-    }
-    
-    .tag-delete-btn:hover {
-      background: #dc2626;
-      transform: scale(1.1);
-      box-shadow: 0 4px 12px rgba(239, 68, 68, 0.6);
-    }
-    
-    .tag-chip:hover {
-      transform: translateY(-1px);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-    }
-    
-    .tag-chip-selected {
-      opacity: 1;
-    }
-    
-    .tag-chip-unselected {
-      opacity: 0.6;
-      background: rgba(255, 255, 255, 0.05) !important;
-    }
-    
-    .tag-chip-unselected:hover {
-      opacity: 1;
-    }
-    
-    /* Outline variants for unselected tags */
-    .tag-blue-outline { border-color: #3b82f6; color: #3b82f6; }
-    .tag-green-outline { border-color: #10b981; color: #10b981; }
-    .tag-red-outline { border-color: #ef4444; color: #ef4444; }
-    .tag-yellow-outline { border-color: #f59e0b; color: #f59e0b; }
-    .tag-purple-outline { border-color: #8b5cf6; color: #8b5cf6; }
-    .tag-pink-outline { border-color: #ec4899; color: #ec4899; }
-    .tag-orange-outline { border-color: #f97316; color: #f97316; }
-    .tag-gray-outline { border-color: #6b7280; color: #94a3b8; }
-    
-    /* Tag modal styling */
-    .tag-modal .modal-content {
-      border-radius: 20px;
-      border: none;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-    }
-    
-    .new-tag-section {
-      padding: 1.25rem;
-      background: rgba(99, 102, 241, 0.05);
-      border-radius: 12px;
-      border: 1px solid rgba(99, 102, 241, 0.2);
-    }
-    
-    /* Color picker buttons */
-    .color-picker-group {
-      display: flex;
-      gap: 0.25rem;
-    }
-    
-    .color-btn {
-      width: 32px;
-      height: 32px;
-      border-radius: 50%;
-      padding: 0;
-      border: 2px solid transparent;
-      transition: all 0.2s ease;
-      position: relative;
-    }
-    
-    .color-btn:hover {
-      transform: scale(1.15);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-    }
-    
-    .btn-check:checked + .color-btn {
-      border-color: white;
-      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.2);
-      transform: scale(1.1);
-    }
-    
-    .color-btn-blue { background: #3b82f6 !important; }
-    .color-btn-green { background: #10b981 !important; }
-    .color-btn-red { background: #ef4444 !important; }
-    .color-btn-yellow { background: #f59e0b !important; }
-    .color-btn-purple { background: #8b5cf6 !important; }
-    .color-btn-pink { background: #ec4899 !important; }
-    .color-btn-orange { background: #f97316 !important; }
-    .color-btn-gray { background: #6b7280 !important; }
-    
-    .btn-check:checked + .color-btn-blue { background: #3b82f6 !important; }
-    .btn-check:checked + .color-btn-green { background: #10b981 !important; }
-    .btn-check:checked + .color-btn-red { background: #ef4444 !important; }
-    .btn-check:checked + .color-btn-yellow { background: #f59e0b !important; }
-    .btn-check:checked + .color-btn-purple { background: #8b5cf6 !important; }
-    .btn-check:checked + .color-btn-pink { background: #ec4899 !important; }
-    .btn-check:checked + .color-btn-orange { background: #f97316 !important; }
-    .btn-check:checked + .color-btn-gray { background: #6b7280 !important; }
-    
-    /* Edition switcher styling */
-    .edition-card {
-      background: rgba(99, 102, 241, 0.05);
-      border: 2px solid rgba(99, 102, 241, 0.2);
-      border-radius: 12px;
-      padding: 1rem;
-      transition: all 0.3s ease;
-      cursor: pointer;
-      position: relative;
-      overflow: hidden;
-    }
-    
-    .edition-card:hover {
-      background: rgba(99, 102, 241, 0.1);
-      border-color: var(--primary);
-      transform: translateY(-2px);
-      box-shadow: 0 8px 16px rgba(0, 0, 0, 0.2);
-    }
-    
-    .edition-card.active {
-      background: rgba(99, 102, 241, 0.15);
-      border-color: var(--primary);
-      border-width: 3px;
-    }
-    
-    .edition-card.active::after {
-      content: '✓';
-      position: absolute;
-      top: 8px;
-      right: 8px;
-      background: var(--primary);
-      color: white;
-      width: 24px;
-      height: 24px;
-      border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-weight: bold;
-      font-size: 0.8rem;
-    }
-    
-    .edition-flag {
-      font-size: 2.5rem;
-      margin-bottom: 0.5rem;
-      display: block;
-    }
-    
-    .edition-name {
-      font-weight: 600;
-      color: var(--text-primary);
-      font-size: 0.95rem;
-    }
-    
-    .edition-code {
-      color: var(--text-secondary);
-      font-size: 0.75rem;
-      text-transform: uppercase;
-    }
-    
-    /* Library search styling */
-    .library-search-wrapper {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 0.75rem 1rem;
-      transition: all 0.2s ease;
-    }
-    
-    .library-search-wrapper:focus-within {
-      border-color: var(--primary);
-      box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
-    }
-    
-    #librarySearch {
-      background: transparent;
-      border: none;
-      color: var(--text-primary);
-      padding: 0;
-      outline: none;
-    }
-    
-    #librarySearch::placeholder {
-      color: var(--text-secondary);
-    }
-    
-    .library-search-wrapper i {
-      color: var(--text-secondary);
-    }
-    
-    #clearLibrarySearch {
-      background: transparent;
-      border: none;
-      color: var(--text-secondary);
-      padding: 0;
-      cursor: pointer;
-      transition: color 0.2s ease;
-    }
-    
-    #clearLibrarySearch:hover {
-      color: var(--text-primary);
-    }
-    
-    .book-card-hidden {
-      display: none !important;
-    }
-    
-    /* Search modal styling */
-    .search-modal .modal-content {
-      border-radius: 20px;
-      border: none;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-      animation: slideDown 0.3s ease-out;
-    }
-    
-    @keyframes slideDown {
-      from {
-        transform: translateY(-50px);
-        opacity: 0;
-      }
-      to {
-        transform: translateY(0);
-        opacity: 1;
-      }
-    }
-    
-    .search-result-card {
-      animation: fadeInUp 0.3s ease-out;
-      animation-fill-mode: both;
-    }
-    
-    @keyframes fadeInUp {
-      from {
-        opacity: 0;
-        transform: translateY(20px);
-      }
-      to {
-        opacity: 1;
-        transform: translateY(0);
-      }
-    }
-    
-    .search-result-card:nth-child(1) { animation-delay: 0.05s; }
-    .search-result-card:nth-child(2) { animation-delay: 0.1s; }
-    .search-result-card:nth-child(3) { animation-delay: 0.15s; }
-    .search-result-card:nth-child(4) { animation-delay: 0.2s; }
-    .search-result-card:nth-child(5) { animation-delay: 0.25s; }
-    .search-result-card:nth-child(6) { animation-delay: 0.3s; }
-  </style>
+  <link href="{{ url_for('static', filename='library.css') }}" rel="stylesheet">
 </head>
 <body>
 
 <nav class="navbar navbar-expand-lg navbar-dark sticky-top">
   <div class="container">
     <a class="navbar-brand fw-bold" href="{{ url_for('index') }}">
-      <i class="bi bi-book-half me-2"></i>My Library
+      <i class="bi bi-book-half me-2"></i>{{ library_name }}
     </a>
+    {% if can_edit %}
+    <button class="btn btn-sm btn-link text-white-50 p-0 me-2" data-bs-toggle="modal" data-bs-target="#renameModal" title="Rename library">
+      <i class="bi bi-pencil"></i>
+    </button>
+    {% endif %}
 
     <!-- Shelf switcher -->
     <ul class="navbar-nav me-auto ms-3">
@@ -659,6 +45,7 @@
       </li>
     </ul>
 
+    {% if can_edit %}
     <!-- Search -->
     <form class="d-flex ms-auto" id="searchForm" role="search">
       <input type="hidden" id="shelf_id" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
@@ -666,6 +53,19 @@
       <input class="form-control me-2" type="search" id="searchQuery" name="query" placeholder="Search books…" required>
       <button class="btn btn-primary" type="submit"><i class="bi bi-search"></i></button>
     </form>
+    {% endif %}
+    {% if is_admin %}
+      <a class="btn btn-sm btn-outline-light ms-2" href="{{ url_for('admin') }}" title="Admin"><i class="bi bi-gear"></i></a>
+    {% endif %}
+    {% if auth_enabled %}
+      {% if logged_in %}
+        <form action="{{ url_for('logout') }}" method="post" class="ms-2">
+          <button class="btn btn-sm btn-outline-light" type="submit" title="Log out"><i class="bi bi-box-arrow-right"></i></button>
+        </form>
+      {% elif not can_edit %}
+        <a class="btn btn-sm btn-light ms-auto" href="{{ url_for('login', next=request.full_path) }}"><i class="bi bi-person-lock me-1"></i>Log in</a>
+      {% endif %}
+    {% endif %}
   </div>
 </nav>
 
@@ -686,20 +86,35 @@
     <h2 class="section-title m-0">
       <i class="bi bi-collection-fill me-2 shelf-icon"></i>{{ active_shelf.name if active_shelf else 'Your Library' }}
     </h2>
+    {% if can_edit %}
     <div>
+      <button class="btn btn-warning me-2" data-bs-toggle="modal" data-bs-target="#scanModal">
+        <i class="bi bi-upc-scan me-1"></i>Scan
+      </button>
+      <button class="btn btn-success me-2" data-bs-toggle="modal" data-bs-target="#manualModal">
+        <i class="bi bi-pencil-square me-1"></i>Add Manually
+      </button>
       <a href="{{ url_for('manage_tags', shelf=active_shelf.id if active_shelf else '') }}" class="btn btn-outline-secondary">
         <i class="bi bi-tags me-1"></i>Manage Tags
       </a>
       <form action="{{ url_for('fetch_covers') }}" method="post" class="d-inline ms-2">
         <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-        <button type="submit" class="btn btn-outline-secondary">
-          <i class="bi bi-cloud-download me-1"></i>Get Covers
-        </button>
+        <div class="btn-group">
+          <button type="submit" class="btn btn-outline-secondary">
+            <i class="bi bi-cloud-download me-1"></i>Get Covers
+          </button>
+          <button type="submit" name="rematch" value="1" class="btn btn-outline-secondary"
+                  title="Re-check every cover against Open Library (exact title + author only). Uploaded covers are never touched."
+                  onclick="return confirm('Re-check all covers? Books with an exact match get the Open Library cover; everything else (and uploaded covers) stays as is.');">
+            <i class="bi bi-arrow-repeat"></i>
+          </button>
+        </div>
       </form>
       <button class="btn btn-primary ms-2" data-bs-toggle="modal" data-bs-target="#importModal">
         <i class="bi bi-file-earmark-arrow-up me-1"></i>Import CSV
       </button>
     </div>
+    {% endif %}
   </div>
   
   <!-- Library search -->
@@ -721,6 +136,10 @@
          class="btn btn-sm {{ 'btn-primary' if sort_by == 'recent' else 'btn-outline-primary' }}">
         <i class="bi bi-clock-history me-1"></i>Recently Added
       </a>
+      <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='added', tag=tag_filter, via=via_filter) }}" 
+         class="btn btn-sm {{ 'btn-primary' if sort_by == 'added' else 'btn-outline-primary' }}">
+        <i class="bi bi-calendar-event me-1"></i>Date Added
+      </a>
       <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='title') }}" 
          class="btn btn-sm {{ 'btn-primary' if sort_by == 'title' else 'btn-outline-primary' }}">
         <i class="bi bi-sort-alpha-down me-1"></i>Title
@@ -731,6 +150,26 @@
       </a>
     </div>
   </div>
+
+  <!-- Added-via filter -->
+  {% if via_counts and via_counts|length > 1 or via_filter %}
+  <div class="mb-3">
+    <div class="d-flex align-items-center flex-wrap gap-2">
+      <span class="text-muted small me-2"><i class="bi bi-box-arrow-in-down me-1"></i>Added via:</span>
+      {% if via_filter %}
+        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag_filter) }}" class="btn btn-sm btn-outline-secondary">
+          <i class="bi bi-x-circle me-1"></i>Clear
+        </a>
+      {% endif %}
+      {% for via, count in via_counts %}
+        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag_filter, via=via) }}"
+           class="btn btn-sm {{ 'btn-primary' if via == via_filter else 'btn-outline-secondary' }}">
+          {{ via|capitalize }} <span class="opacity-75">{{ count }}</span>
+        </a>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
 
   <!-- Tag filter -->
   {% if all_tags %}
@@ -744,7 +183,7 @@
         </a>
       {% endif %}
       {% for tag in all_tags %}
-        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag) }}" 
+        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag, via=via_filter) }}" 
            class="btn btn-sm {{ 'btn-primary' if tag == tag_filter else 'btn-outline-secondary' }}">
           {{ tag }}
         </a>
@@ -759,17 +198,25 @@
     {% for b in books %}
       <div class="col-6 col-sm-4 col-md-3 col-lg-2">
         <div class="card h-100">
+          {% if can_edit %}
           <form action="{{ url_for('delete_from_shelf', book_id=b.id) }}" method="post">
             <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
             <button class="remove-btn" type="submit" title="Remove from shelf">
               <i class="bi bi-x-lg"></i>
             </button>
           </form>
+          {% endif %}
           <img src="{{ b.cover_url or 'https://via.placeholder.com/400x600?text=No+Cover' }}" class="card-img-top" alt="Cover">
           <div class="card-body d-flex flex-column">
             <h6 class="card-title mb-1">{{ b.title }}</h6>
             <div class="text-muted small mb-2">{{ b.author }}</div>
             <div class="small mb-2">{{ b.genre or '—' }}</div>
+            {% if b.release_date and b.release_date > today %}
+              <div class="mb-2"><span class="badge text-bg-warning" style="font-size: 0.7rem;"><i class="bi bi-hourglass-split me-1"></i>Coming {{ b.release_date }}</span></div>
+            {% endif %}
+            <div class="text-muted mb-2" style="font-size: 0.7rem;" title="Added via {{ b.added_via or 'unknown' }}">
+              <i class="bi bi-calendar-plus me-1"></i>{{ b.added_date or '—' }}{% if b.added_via %} · {{ b.added_via }}{% endif %}
+            </div>
             {% if book_tags.get(b.id) %}
               <div class="mb-2">
                 {% for tag_name, tag_color in book_tags.get(b.id, []) %}
@@ -780,12 +227,14 @@
                 {% endfor %}
               </div>
             {% endif %}
+            {% if can_edit %}
             <button class="btn btn-sm btn-outline-secondary mt-auto" data-bs-toggle="modal" data-bs-target="#tagModal{{ b.id }}" style="font-size: 0.75rem;">
               <i class="bi bi-tags me-1"></i>Tags
             </button>
             <button class="btn btn-sm btn-outline-primary mt-2" data-bs-toggle="modal" data-bs-target="#editionModal{{ b.id }}" style="font-size: 0.75rem;">
               <i class="bi bi-globe me-1"></i>{{ b.edition or 'US' }}
             </button>
+            {% endif %}
           </div>
         </div>
       </div>
@@ -1052,6 +501,122 @@
   </div>
 </div>
 
+{% if can_edit %}
+<!-- Scan Modal (USB barcode scanners type the ISBN + Enter) -->
+<div class="modal fade" id="scanModal" tabindex="-1" aria-labelledby="scanModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="scanModalLabel"><i class="bi bi-upc-scan me-2"></i>Scan Books</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <form id="scanForm" class="mb-3" autocomplete="off">
+          <input type="text" class="form-control form-control-lg text-center" id="scanInput" inputmode="numeric"
+                 placeholder="Scan a barcode or type an ISBN" aria-label="ISBN">
+        </form>
+        <div class="d-flex gap-2 align-items-center mb-3">
+          <select class="form-select form-select-sm" id="scanShelf" aria-label="Shelf" style="max-width: 50%;">
+            {% for s in shelves %}
+              <option value="{{ s.id }}" {% if active_shelf and s.id == active_shelf.id %}selected{% endif %}>{{ s.name }}</option>
+            {% endfor %}
+          </select>
+          <div class="form-check form-switch m-0 ms-auto">
+            <input class="form-check-input" type="checkbox" role="switch" id="scanQuickAdd">
+            <label class="form-check-label small" for="scanQuickAdd">Quick add every scan</label>
+          </div>
+        </div>
+        <div id="scanResult"></div>
+        <ul class="list-unstyled small mb-0 mt-3" id="scanLog"></ul>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Done</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<!-- Rename Library Modal -->
+<div class="modal fade" id="renameModal" tabindex="-1" aria-labelledby="renameModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-sm">
+    <div class="modal-content">
+      <form action="{{ url_for('rename_library') }}" method="post">
+        <div class="modal-header">
+          <h5 class="modal-title" id="renameModalLabel">Rename Library</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
+          <input type="text" class="form-control" name="library_name" value="{{ library_name }}" maxlength="60" required>
+        </div>
+        <div class="modal-footer">
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- Manual Add Modal (books not in any API yet, e.g. announced / pre-release) -->
+<div class="modal fade" id="manualModal" tabindex="-1" aria-labelledby="manualModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="manualModalLabel"><i class="bi bi-pencil-square me-2"></i>Add a Book Manually</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <form action="{{ url_for('add_manual') }}" method="post" enctype="multipart/form-data">
+        <div class="modal-body">
+          <p class="text-muted small">For books search can't find, such as announced books that aren't published yet.</p>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="manualShelf">Shelf</label>
+            <select class="form-select" id="manualShelf" name="shelf_id">
+              {% for s in shelves %}
+                <option value="{{ s.id }}" {% if (s.name == 'Wishlist') %}selected{% endif %}>{{ s.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="manualTitle">Title *</label>
+            <input type="text" class="form-control" id="manualTitle" name="title" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="manualAuthor">Author *</label>
+            <input type="text" class="form-control" id="manualAuthor" name="author" required>
+          </div>
+          <div class="row g-2 mb-3">
+            <div class="col-6">
+              <label class="form-label small fw-semibold" for="manualRelease">Release date</label>
+              <input type="date" class="form-control" id="manualRelease" name="release_date">
+            </div>
+            <div class="col-6">
+              <label class="form-label small fw-semibold" for="manualGenre">Genre</label>
+              <input type="text" class="form-control" id="manualGenre" name="genre">
+            </div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="manualIsbn">ISBN <span class="text-muted fw-normal">(optional, often on the preorder page)</span></label>
+            <input type="text" class="form-control" id="manualIsbn" name="isbn" inputmode="numeric">
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="manualCoverUrl">Cover image URL <span class="text-muted fw-normal">(optional)</span></label>
+            <input type="url" class="form-control" id="manualCoverUrl" name="cover_url" placeholder="https://…">
+          </div>
+          <div class="mb-1">
+            <label class="form-label small fw-semibold" for="manualCoverFile">…or upload a cover</label>
+            <input type="file" class="form-control" id="manualCoverFile" name="cover_file" accept="image/*">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-success"><i class="bi bi-plus-circle me-1"></i>Add Book</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
 <!-- Search Results Modal -->
 <div class="modal fade" id="searchModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
   <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
@@ -1130,6 +695,125 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   }
   
+  // Escape API text before putting it into HTML (titles can contain quotes or <, >)
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  // === BARCODE SCANNING (USB scanners act as a keyboard: fast digits, then Enter) ===
+  const scanModalEl = document.getElementById('scanModal');
+  if (scanModalEl) {
+    const scanModal = new bootstrap.Modal(scanModalEl);
+    const scanForm = document.getElementById('scanForm');
+    const scanInput = document.getElementById('scanInput');
+    const scanShelf = document.getElementById('scanShelf');
+    const scanQuick = document.getElementById('scanQuickAdd');
+    const scanResult = document.getElementById('scanResult');
+    const scanLog = document.getElementById('scanLog');
+    let addedSomething = false;
+    let pending = null;
+
+    try { scanQuick.checked = localStorage.getItem('hauslib.quickAdd') === '1'; } catch (e) {}
+    scanQuick.addEventListener('change', () => {
+      try { localStorage.setItem('hauslib.quickAdd', scanQuick.checked ? '1' : '0'); } catch (e) {}
+    });
+
+    scanModalEl.addEventListener('shown.bs.modal', () => scanInput.focus());
+    scanModalEl.addEventListener('hidden.bs.modal', () => { if (addedSomething) location.reload(); });
+
+    const logLine = (icon, cls, text) => {
+      scanLog.insertAdjacentHTML('afterbegin', `<li class="${cls}"><i class="bi ${icon} me-1"></i>${esc(text)}</li>`);
+    };
+
+    async function addBook(book) {
+      const fd = new FormData();
+      for (const k of ['isbn', 'title', 'author', 'genre', 'cover_url']) fd.append(k, book[k] || '');
+      fd.append('shelf_id', scanShelf.value);
+      fd.append('added_via', 'scan');
+      const r = await fetch('{{ url_for("api_add") }}', { method: 'POST', body: fd });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || 'Could not add');
+      const shelfName = scanShelf.options[scanShelf.selectedIndex].text;
+      if (data.already) {
+        logLine('bi-info-circle', 'text-warning', `${book.title} was already on ${shelfName}`);
+      } else {
+        addedSomething = true;
+        logLine('bi-check-circle', 'text-success', `${book.title} added to ${shelfName}`);
+      }
+    }
+
+    function showBook(book, shelves) {
+      pending = book;
+      scanResult.innerHTML = `
+        <div class="d-flex gap-3 align-items-start">
+          <img src="${esc(book.cover_url) || 'https://via.placeholder.com/80x120?text=?'}" alt="" style="width: 80px; border-radius: 6px;">
+          <div class="flex-grow-1">
+            <div class="fw-bold">${esc(book.title)}</div>
+            <div class="text-muted small">${esc(book.author)}</div>
+            <div class="small text-secondary mb-2">ISBN ${esc(book.isbn)}</div>
+            ${shelves ? `<div class="small text-warning mb-2"><i class="bi bi-bookmark-check me-1"></i>Already on: ${esc(shelves)}</div>` : ''}
+            <button class="btn btn-success btn-sm" id="scanAddBtn"><i class="bi bi-plus-circle me-1"></i>Add (Enter)</button>
+          </div>
+        </div>`;
+      document.getElementById('scanAddBtn').addEventListener('click', addPending);
+    }
+
+    async function addPending() {
+      if (!pending) return;
+      const book = pending;
+      pending = null;
+      scanResult.innerHTML = '';
+      try { await addBook(book); } catch (e) { logLine('bi-exclamation-triangle', 'text-danger', e.message); }
+      scanInput.focus();
+    }
+
+    async function lookup(isbn) {
+      scanResult.innerHTML = `<div class="text-center py-3"><div class="spinner-border spinner-border-sm text-primary"></div> Looking up ${esc(isbn)}…</div>`;
+      try {
+        const r = await fetch('{{ url_for("lookup_isbn_route") }}?isbn=' + encodeURIComponent(isbn));
+        const data = await r.json();
+        if (!r.ok) {
+          scanResult.innerHTML = `<div class="alert alert-warning py-2 small mb-0">${esc(data.error)}</div>`;
+          return;
+        }
+        if (scanQuick.checked) {
+          scanResult.innerHTML = '';
+          await addBook(data.book);
+        } else {
+          showBook(data.book, data.shelves);
+        }
+      } catch (e) {
+        scanResult.innerHTML = `<div class="alert alert-danger py-2 small mb-0">Lookup failed. Check the connection and try again.</div>`;
+      }
+    }
+
+    scanForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const isbn = scanInput.value.trim();
+      scanInput.value = '';
+      if (isbn) lookup(isbn);
+      else addPending();  // Enter on an empty box confirms the shown book
+    });
+
+    // Scans while the modal is closed: buffer fast keystrokes typed outside any input
+    let buf = '', last = 0;
+    document.addEventListener('keydown', (e) => {
+      if (scanModalEl.classList.contains('show')) return;
+      const tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+      const now = performance.now();
+      if (now - last > 80) buf = '';
+      last = now;
+      if (/^[0-9Xx]$/.test(e.key)) {
+        buf += e.key;
+      } else if (e.key === 'Enter' && /^(97[89])?\d{9}[\dXx]$/.test(buf)) {
+        e.preventDefault();
+        const isbn = buf;
+        buf = '';
+        scanModal.show();
+        lookup(isbn);
+      }
+    });
+  }
+
   // === ADD BOOK SEARCH (API search with modal popup) ===
   const searchForm = document.getElementById('searchForm');
   const searchModal = new bootstrap.Modal(document.getElementById('searchModal'));
@@ -1178,7 +862,10 @@ document.addEventListener('DOMContentLoaded', function() {
           searchResults.innerHTML = `
             <div class="text-center py-5">
               <i class="bi bi-inbox" style="font-size: 4rem; color: var(--text-secondary);"></i>
-              <p class="text-muted mt-3 mb-0">No books found. Try a different search.</p>
+              <p class="text-muted mt-3 mb-2">No books found. Try a different search.</p>
+              <button class="btn btn-outline-success btn-sm" data-bs-dismiss="modal" data-bs-toggle="modal" data-bs-target="#manualModal">
+                <i class="bi bi-pencil-square me-1"></i>Add it manually
+              </button>
             </div>
           `;
         } else {
@@ -1187,19 +874,19 @@ document.addEventListener('DOMContentLoaded', function() {
               ${data.results.map(book => `
                 <div class="col-6 col-sm-4 col-md-3 col-lg-2">
                   <div class="card h-100 search-result-card">
-                    <img src="${book.cover_url || 'https://via.placeholder.com/400x600?text=No+Cover'}" class="card-img-top" alt="Cover">
+                    <img src="${esc(book.cover_url) || 'https://via.placeholder.com/400x600?text=No+Cover'}" class="card-img-top" alt="Cover">
                     <div class="card-body d-flex flex-column">
-                      <h6 class="card-title mb-1">${book.title}</h6>
-                      <div class="text-muted small mb-2">${book.author}</div>
-                      <div class="small mb-3">${book.genre}</div>
+                      <h6 class="card-title mb-1">${esc(book.title)}</h6>
+                      <div class="text-muted small mb-2">${esc(book.author)}</div>
+                      <div class="small mb-3">${esc(book.genre)}</div>
                       <form action="{{ url_for('add') }}" method="post" class="mt-auto">
-                        <input type="hidden" name="shelf_id" value="${shelfId}">
-                        <input type="hidden" name="isbn" value="${book.isbn}">
-                        <input type="hidden" name="title" value="${book.title}">
-                        <input type="hidden" name="author" value="${book.author}">
-                        <input type="hidden" name="genre" value="${book.genre}">
-                        <input type="hidden" name="cover_url" value="${book.cover_url || ''}">
-                        <input type="hidden" name="edition" value="${edition}">
+                        <input type="hidden" name="shelf_id" value="${esc(shelfId)}">
+                        <input type="hidden" name="isbn" value="${esc(book.isbn)}">
+                        <input type="hidden" name="title" value="${esc(book.title)}">
+                        <input type="hidden" name="author" value="${esc(book.author)}">
+                        <input type="hidden" name="genre" value="${esc(book.genre)}">
+                        <input type="hidden" name="cover_url" value="${esc(book.cover_url)}">
+                        <input type="hidden" name="edition" value="${esc(edition)}">
                         <button class="btn btn-success w-100" type="submit">
                           <i class="bi bi-plus-circle me-1"></i>Add
                         </button>
