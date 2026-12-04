@@ -42,7 +42,7 @@ Public options require a password for editing; you can still let visitors browse
 - **Search:** the search box in the top bar.
 - **Scan:** plug in a USB barcode scanner and scan a book's barcode anywhere on the page, or use the Scan button. Turn on *Quick add* to shelve a stack of books without clicking.
 - **Add manually:** for books search can't find, such as announced books that aren't out yet. These default to the Wishlist and show a "Coming" badge until the release date.
-- **Import CSV:** columns `Title`, `Author F.`, `Author L. Name`.
+- **Import CSV:** columns `Title`, `Author F.`, `Author L. Name`. Try it with [`demo/books.csv`](demo/books.csv).
 
 Each book records when it was added and how (search, scan, import, manual). Sort by *Date Added* or filter by *Added via*.
 
@@ -52,6 +52,6 @@ Each book records when it was added and how (search, scan, import, manual). Sort
 
 ## Data and backups
 
-- Computer: `library.db` in this folder.
-- Pi: `/var/lib/hauslib/library.db`, backed up nightly to `/var/lib/hauslib/backups` (last 30 kept). The first setup copies this folder's `library.db`. After that, updates never overwrite it.
+- Computer: `library.db` in this folder. It's created on first run and is never committed (it's in `.gitignore`).
+- Pi: `/var/lib/hauslib/library.db`, backed up nightly to `/var/lib/hauslib/backups` (last 30 kept). `push-to-pi.sh` copies your computer's `library.db` on the first setup. After that, updates never overwrite it.
 - Updating the Pi: `git pull && ./deploy/pi-setup.sh`, or re-run `push-to-pi.sh`.

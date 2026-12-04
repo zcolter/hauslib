@@ -19,3 +19,6 @@ static/uploads/
 
 # Pi data dir backups
 backups/
+
+# Your library (kept local; push-to-pi.sh copies it to the Pi)
+library.db
