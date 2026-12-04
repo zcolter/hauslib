@@ -237,6 +237,12 @@ elif systemctl is-active --quiet cloudflared 2>/dev/null; then
   $SUDO systemctl disable --now cloudflared
 fi
 
+# Let the app answer to its public/Tailscale name (it rejects unknown Host headers)
+ALLOWED=$(echo "$REMOTE_URL" | sed -E 's#^https?://##; s#[:/].*$##')
+$SUDO sed -i '/^ALLOWED_HOSTS=/d' "$ENV_FILE"
+echo "ALLOWED_HOSTS=$ALLOWED" | $SUDO tee -a "$ENV_FILE" >/dev/null
+$SUDO systemctl restart $SERVICE
+
 # ---- Check --------------------------------------------------------------------------
 for _ in $(seq 1 20); do curl -fs -o /dev/null "http://127.0.0.1:$PORT/login" && break; sleep 1; done
 if curl -fs -o /dev/null "http://127.0.0.1:$PORT/login"; then

@@ -291,7 +291,7 @@
                   <form action="{{ url_for('delete_tag', tag_name=lib_tag_name) }}" method="post" class="tag-delete-form">
                     <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
                     <input type="hidden" name="return_to" value="index">
-                    <button type="submit" class="tag-delete-btn" title="Delete tag from library" onclick="return confirm('Delete &quot;{{ lib_tag_name }}&quot; from entire library?');">
+                    <button type="submit" class="tag-delete-btn" title="Delete tag from library" data-confirm="Delete “{{ lib_tag_name }}” from entire library?" onclick="return confirm(this.dataset.confirm);">
                       <i class="bi bi-trash3-fill"></i>
                     </button>
                   </form>

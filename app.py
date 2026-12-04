@@ -1,4 +1,5 @@
 import io
+import ipaddress
 import os
 import re
 import sys
@@ -7,6 +8,7 @@ import sqlite3
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
+from urllib.parse import urlparse
 import requests
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, send_file
 from dotenv import load_dotenv
@@ -23,6 +25,8 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=60 * 60 * 24 * 30,
 )
+
+TAG_COLORS = {"blue", "green", "red", "yellow", "purple", "pink", "orange", "gray"}
 
 # ---- Access control: optional member (edit) + admin passwords ----
 PUBLIC_ENDPOINTS = {"login", "logout", "static"}
@@ -47,6 +51,45 @@ def is_admin() -> bool:
 
 def can_edit() -> bool:
     return not app_password_hash() or session.get("role") in ("member", "admin") or is_local_request()
+
+# Named hosts the app answers to (IP literals, localhost and *.local are always allowed).
+# The Pi setup adds its ts.net name / domain here.
+ALLOWED_HOSTS = {h.strip().lower() for h in os.getenv("ALLOWED_HOSTS", "").split(",") if h.strip()}
+
+def _hostname(netloc: str) -> str:
+    netloc = (netloc or "").lower()
+    if netloc.startswith("["):
+        return netloc[1:netloc.find("]")]
+    return netloc.rsplit(":", 1)[0] if netloc.count(":") == 1 else netloc
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+def host_allowed(host: str) -> bool:
+    # Blocks DNS rebinding: an attacker's domain pointed at us has an unknown name
+    return host == "localhost" or host.endswith(".local") or host in ALLOWED_HOSTS or _is_ip(host)
+
+def same_origin(source: str) -> bool:
+    # Only this host or a configured name; an attacker's IP-literal site doesn't match request.host
+    netloc = urlparse(source).netloc.lower()
+    host = _hostname(netloc)
+    return netloc == request.host.lower() or host == "localhost" or host.endswith(".local") or host in ALLOWED_HOSTS
+
+@app.before_request
+def check_host_and_origin():
+    if not host_allowed(_hostname(request.host)):
+        return "Unknown host", 400
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        source = request.headers.get("Origin") or request.headers.get("Referer")
+        if source and source != "null" and not same_origin(source):
+            return "Cross-site request blocked", 403
+        if source == "null":
+            return "Cross-site request blocked", 403
+    return None
 
 @app.before_request
 def require_login():
@@ -95,7 +138,8 @@ def login():
             session.permanent = True
             _failed_logins["count"] = 0
             nxt = request.form.get("next", "")
-            return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for("index"))
+            safe = nxt.startswith("/") and not nxt.startswith(("//", "/\\")) and "\\" not in nxt
+            return redirect(nxt if safe else url_for("index"))
         _failed_logins["count"] += 1
         time.sleep(min(_failed_logins["count"], 10))
         error = "Wrong password."
@@ -779,6 +823,8 @@ def add_tag(book_id: int):
     shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
     tag_name = request.form.get("tag_name", "").strip()
     color = request.form.get("color", "gray").strip()
+    if color not in TAG_COLORS:
+        color = "gray"
     
     if not tag_name:
         flash("Tag name cannot be empty.", "warning")
@@ -864,6 +910,8 @@ def update_all_tag_color(tag_name: str):
     """Update color for all instances of a tag"""
     shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
     color = request.form.get("color", "gray").strip()
+    if color not in TAG_COLORS:
+        color = "gray"
     
     conn = get_db()
     cur = conn.cursor()
@@ -878,6 +926,8 @@ def update_all_tag_color(tag_name: str):
 def update_tag_color(book_id: int, tag_name: str):
     shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
     color = request.form.get("color", "gray").strip()
+    if color not in TAG_COLORS:
+        color = "gray"
     
     conn = get_db()
     cur = conn.cursor()

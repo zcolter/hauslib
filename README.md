@@ -55,3 +55,11 @@ Each book records when it was added and how (search, scan, import, manual). Sort
 - Computer: `library.db` in this folder. It's created on first run and is never committed (it's in `.gitignore`).
 - Pi: `/var/lib/hauslib/library.db`, backed up nightly to `/var/lib/hauslib/backups` (last 30 kept). `push-to-pi.sh` copies your computer's `library.db` on the first setup. After that, updates never overwrite it.
 - Updating the Pi: `git pull && ./deploy/pi-setup.sh`, or re-run `push-to-pi.sh`.
+
+## Security
+
+Editing and admin can each be password-protected. Requests with an unknown `Host` header are rejected (DNS rebinding), and cross-site POSTs are blocked by an `Origin`/`Referer` check (CSRF). The admin page opens without a password only for a browser on the machine running the app.
+
+## License
+
+MIT
