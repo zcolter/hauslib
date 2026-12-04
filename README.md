@@ -1,64 +1,81 @@
 # hauslib
 
-A home library app: shelves, tags, covers, barcode scanning. Runs on your computer or on a Raspberry Pi.
+A small web app for keeping track of the books in our house. It has shelves, tags, covers, and you can scan books in with a USB barcode scanner. I run it on a Raspberry Pi, but it works on any computer.
 
-## Run it
+Built with Python, Flask and SQLite.
 
-| Where | Command |
-|---|---|
-| Mac / Linux | `./run.sh` |
-| Windows | `run.bat` (double-click works) |
-| Raspberry Pi (on the Pi) | `./deploy/pi-setup.sh` |
-| Raspberry Pi (from your computer) | `./deploy/push-to-pi.sh pi@raspberrypi.local` |
+## Features
 
-The first run asks for the library name and a few other questions, then installs everything and opens the browser. Running it again just starts the app. Add `--reconfigure` to answer the questions again.
+- Search for books and add them to a shelf (Library, Wishlist, or your own)
+- Scan barcodes with a USB scanner. Turn on quick add to scan a whole stack
+- Add books by hand when they aren't in any database yet (preorders, etc.)
+- Tags with colors, sorting, filtering by tag or by how a book was added
+- Covers from Open Library, or upload your own
+- CSV import
+- Optional passwords: one to edit, one for the admin page
 
-Requirements: Python 3.10+ on a computer. On a Pi, a fresh Raspberry Pi OS Lite is all you need (set up Wi-Fi and SSH in Raspberry Pi Imager).
+## Running it
 
-## Who can open it
+Mac or Linux:
 
-On a computer, `run.sh`/`run.bat` asks whether other devices on your Wi-Fi can open it (default: only this computer, at `http://localhost:8080`).
+```
+./run.sh
+```
 
-The Pi setup asks how people reach it:
+Windows:
 
-1. **Home Wi-Fi only:** `http://hauslib.local`
-2. **Home + your devices anywhere** (default): private access through [Tailscale](https://tailscale.com)
-3. **Public website, free address:** `https://hauslib.<tailnet>.ts.net` via Tailscale Funnel
-4. **Public website on your own domain:** via Cloudflare Tunnel (domain must be on Cloudflare, no port forwarding)
+```
+run.bat
+```
 
-Public options require a password for editing; you can still let visitors browse read-only.
+The first time, it sets up a virtualenv, installs requirements and asks a couple of questions (library name, whether other devices on your network can open it). Then it starts the app at http://localhost:8080 and opens your browser.
+
+`./run.sh --reconfigure` asks the questions again. `./run.sh --dev` runs Flask in debug mode.
+
+Needs Python 3.10 or newer.
+
+## Raspberry Pi
+
+Flash Raspberry Pi OS Lite with Raspberry Pi Imager (turn on SSH and Wi-Fi there), then from your computer:
+
+```
+./deploy/push-to-pi.sh pi@raspberrypi.local
+```
+
+Or clone the repo on the Pi and run `./deploy/pi-setup.sh`.
+
+The setup script installs everything, runs the app as a systemd service on port 80, and backs up the database every night. It also asks how you want to reach it:
+
+1. Home network only (http://hauslib.local)
+2. Home network plus your own devices anywhere, through Tailscale
+3. Public, using Tailscale Funnel
+4. Public on your own domain, using a Cloudflare Tunnel
+
+If you pick a public option it makes you set a password. You can still let people browse without logging in.
+
+To update the Pi later, run `git pull` and `./deploy/pi-setup.sh` again. It won't touch your books.
 
 ## Admin
 
-`/admin` lets you change the library name, set or remove passwords, turn visitor browsing on or off, set the Google Books key, and download a backup.
+Go to `/admin` to change the library name, passwords, the Google Books key, and to download a backup. On the machine running the app it opens without a password. From anywhere else you need the admin password.
 
-- It always opens on the machine running the library (`http://localhost/admin` on the Pi).
-- From other devices it needs the admin password.
-- Command line: `hauslib-admin status` on the Pi, or `./run.sh admin status` / `run.bat admin status`.
-  Commands: `set-admin-password`, `set-password`, `remove-password`, `public-view yes|no`, `set-name "Name"`.
+There's also a command line version:
 
-## Adding books
-
-- **Search:** the search box in the top bar.
-- **Scan:** plug in a USB barcode scanner and scan a book's barcode anywhere on the page, or use the Scan button. Turn on *Quick add* to shelve a stack of books without clicking.
-- **Add manually:** for books search can't find, such as announced books that aren't out yet. These default to the Wishlist and show a "Coming" badge until the release date.
-- **Import CSV:** columns `Title`, `Author F.`, `Author L. Name`. Try it with [`demo/books.csv`](demo/books.csv).
-
-Each book records when it was added and how (search, scan, import, manual). Sort by *Date Added* or filter by *Added via*.
+```
+./run.sh admin status          # or hauslib-admin status on the Pi
+./run.sh admin set-password
+./run.sh admin set-admin-password
+```
 
 ## Book data
 
-[Open Library](https://openlibrary.org/developers/api) is used for covers and as the fallback for search and ISBN lookups. It's free and needs no key. Covers are only replaced when the title and author match exactly, so a wrong book's cover is never used. Google Books is used first when you add a key (`GOOGLE_BOOKS_API_KEY` in `.env`, or in `/admin`). Without a key, Google's shared quota is usually used up.
+Book info and covers come from [Open Library](https://openlibrary.org/developers/api), which is free and doesn't need a key. If you add a Google Books API key, search tries Google first. When fetching covers it only uses a match if the title and author line up, so you don't end up with the wrong book's cover.
 
-## Data and backups
+## Notes
 
-- Computer: `library.db` in this folder. It's created on first run and is never committed (it's in `.gitignore`).
-- Pi: `/var/lib/hauslib/library.db`, backed up nightly to `/var/lib/hauslib/backups` (last 30 kept). `push-to-pi.sh` copies your computer's `library.db` on the first setup. After that, updates never overwrite it.
-- Updating the Pi: `git pull && ./deploy/pi-setup.sh`, or re-run `push-to-pi.sh`.
-
-## Security
-
-Editing and admin can each be password-protected. Requests with an unknown `Host` header are rejected (DNS rebinding), and cross-site POSTs are blocked by an `Origin`/`Referer` check (CSRF). The admin page opens without a password only for a browser on the machine running the app.
+- Your books live in `library.db`. It's in `.gitignore`. On the Pi it's in `/var/lib/hauslib/`.
+- `demo/books.csv` is a sample file for trying the CSV import.
+- Requests with an unknown Host header and cross-site form posts are rejected.
 
 ## License
 
