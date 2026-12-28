@@ -71,15 +71,45 @@
   }
 
   function manualForm(isbn, message) {
-    result.innerHTML = notice('warning', esc(message)) + `
+    result.innerHTML = notice('warning', esc(message) + ' Type the title to look it up, or fill it in yourself.') + `
       <form id="scanManual" class="row g-2" autocomplete="off">
-        <div class="col-12"><input class="form-control" name="title" placeholder="Title" required></div>
+        <div class="col-12 input-group">
+          <input class="form-control" name="title" placeholder="Title" required>
+          <button class="btn btn-outline-primary" type="button" data-find><i class="bi bi-search me-1"></i>Find</button>
+        </div>
+        <div class="col-12" id="scanMatches"></div>
         <div class="col-12"><input class="form-control" name="author" placeholder="Author" required></div>
         <div class="col-8"><input class="form-control" name="isbn" value="${esc(isbn)}" placeholder="ISBN"></div>
         <div class="col-4"><button class="btn btn-success w-100" type="submit">Add</button></div>
       </form>`;
     const f = document.getElementById('scanManual');
-    f.title.focus();
+    const matches = document.getElementById('scanMatches');
+    let found = [];
+    if (matchMedia('(pointer: fine)').matches) f.title.focus();
+    f.querySelector('[data-find]').addEventListener('click', async () => {
+      const q = [f.title.value.trim(), f.author.value.trim()].filter(Boolean).join(' ');
+      if (!q) return f.title.focus();
+      matches.innerHTML = '<div class="small text-muted"><span class="spinner-border spinner-border-sm me-1"></span>Searching…</div>';
+      try {
+        found = ((await post('/search_api', { query: q })).results || []).slice(0, 5);
+      } catch (e) { found = []; }
+      matches.innerHTML = found.length ? `<div class="list-group">${found.map((b, n) => `
+        <button type="button" class="list-group-item list-group-item-action d-flex gap-2 align-items-center" data-pick="${n}">
+          <img src="${esc(b.cover_url) || 'https://via.placeholder.com/40x60?text=?'}" alt="" style="width: 40px; border-radius: 4px;">
+          <span><span class="fw-semibold">${esc(b.title)}</span><br><span class="small text-muted">${esc(b.author)}</span></span>
+        </button>`).join('')}</div><div class="small text-muted mt-1">Tap the right one to add it with this ISBN.</div>`
+        : '<div class="small text-muted">Nothing found. Fill in the author and tap Add.</div>';
+    });
+    f.title.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); f.querySelector('[data-find]').click(); }
+    });
+    matches.addEventListener('click', (e) => {
+      const pick = e.target.closest('[data-pick]');
+      if (!pick) return;
+      const b = found[+pick.dataset.pick];
+      // Keep the scanned ISBN: that's the copy in hand
+      addAndShow({ ...b, isbn: f.isbn.value.trim() }).catch(showError);
+    });
     f.addEventListener('submit', (e) => {
       e.preventDefault();
       addAndShow({ title: f.title.value.trim(), author: f.author.value.trim(), isbn: f.isbn.value.trim() }).catch(showError);
