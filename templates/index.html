@@ -1,71 +1,38 @@
 <!doctype html>
-<html lang="en" data-bs-theme="light">
+<html lang="en" data-bs-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ active_shelf.name if active_shelf else 'Library' }} · {{ library_name }}</title>
+  <title>{{ statuses[status_filter] if all_shelves else (active_shelf.name if active_shelf else 'Library') }} · {{ library_name }}</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
   <link href="{{ url_for('static', filename='library.css') }}" rel="stylesheet">
 </head>
 <body>
 
-<nav class="navbar navbar-expand-lg navbar-dark sticky-top">
+<nav class="navbar navbar-dark sticky-top">
   <div class="container">
-    <a class="navbar-brand fw-bold" href="{{ url_for('index') }}">
-      <i class="bi bi-book-half me-2"></i>{{ library_name }}
-    </a>
-    {% if can_edit %}
-    <button class="btn btn-sm btn-link text-white-50 p-0 me-2" data-bs-toggle="modal" data-bs-target="#renameModal" title="Rename library">
-      <i class="bi bi-pencil"></i>
-    </button>
-    {% endif %}
-
-    <!-- Shelf switcher -->
-    <ul class="navbar-nav me-auto ms-3">
-      <li class="nav-item dropdown">
-        <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">
-          <i class="bi bi-collection me-1"></i>{{ active_shelf.name if active_shelf else 'Shelves' }}
-        </a>
-        <ul class="dropdown-menu">
-          {% for s in shelves %}
-            <li>
-              <a class="dropdown-item {% if active_shelf and s.id == active_shelf.id %}active{% endif %}"
-                 href="{{ url_for('index', shelf=s.id) }}">
-                {% if active_shelf and s.id == active_shelf.id %}
-                  <i class="bi bi-bookmark-check me-2"></i>
-                {% else %}
-                  <i class="bi bi-bookmark me-2"></i>
-                {% endif %}
-                {{ s.name }}
-              </a>
-            </li>
-          {% endfor %}
-        </ul>
-      </li>
-    </ul>
-
-    {% if can_edit %}
-    <!-- Search -->
-    <form class="d-flex ms-auto" id="searchForm" role="search">
-      <input type="hidden" id="shelf_id" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-      <input type="hidden" id="edition" name="edition" value="US">
-      <input class="form-control me-2" type="search" id="searchQuery" name="query" placeholder="Search books…" required>
-      <button class="btn btn-primary" type="submit"><i class="bi bi-search"></i></button>
-    </form>
-    {% endif %}
-    {% if is_admin %}
-      <a class="btn btn-sm btn-outline-light ms-2" href="{{ url_for('admin') }}" title="Admin"><i class="bi bi-gear"></i></a>
-    {% endif %}
-    {% if auth_enabled %}
-      {% if logged_in %}
-        <form action="{{ url_for('logout') }}" method="post" class="ms-2">
-          <button class="btn btn-sm btn-outline-light" type="submit" title="Log out"><i class="bi bi-box-arrow-right"></i></button>
-        </form>
-      {% elif not can_edit %}
-        <a class="btn btn-sm btn-light ms-auto" href="{{ url_for('login', next=request.full_path) }}"><i class="bi bi-person-lock me-1"></i>Log in</a>
+    <a class="navbar-brand" href="{{ url_for('index') }}"><i class="bi bi-book-half me-2 brand-icon"></i>{{ library_name }}</a>
+    <div class="d-flex align-items-center gap-2">
+      {% if can_edit %}
+      <div class="btn-group">
+        <button class="btn btn-accent btn-sm" data-bs-toggle="modal" data-bs-target="#scanModal"><i class="bi bi-upc-scan"></i><span class="d-none d-sm-inline ms-1">Scan</span></button>
+        <button class="btn btn-accent btn-sm" data-camera-open title="Scan with camera" aria-label="Scan with camera"><i class="bi bi-camera"></i></button>
+      </div>
       {% endif %}
-    {% endif %}
+      {% if is_admin %}
+        <a class="btn btn-sm btn-icon" href="{{ url_for('admin') }}" title="Settings" aria-label="Settings"><i class="bi bi-gear"></i></a>
+      {% endif %}
+      {% if auth_enabled %}
+        {% if logged_in %}
+          <form action="{{ url_for('logout') }}" method="post" class="m-0">
+            <button class="btn btn-sm btn-icon" type="submit" title="Log out" aria-label="Log out"><i class="bi bi-box-arrow-right"></i></button>
+          </form>
+        {% elif not can_edit %}
+          <a class="btn btn-sm btn-light" href="{{ url_for('login', next=request.full_path) }}"><i class="bi bi-person-lock me-1"></i>Log in</a>
+        {% endif %}
+      {% endif %}
+    </div>
   </div>
 </nav>
 
@@ -81,395 +48,140 @@
     {% endif %}
   {% endwith %}
 
-  <!-- Active shelf title -->
-  <div class="d-flex align-items-center justify-content-between mb-4">
-    <h2 class="section-title m-0">
-      <i class="bi bi-collection-fill me-2 shelf-icon"></i>{{ active_shelf.name if active_shelf else 'Your Library' }}
-    </h2>
+  {% set f = dict(shelf='' if all_shelves else (active_shelf.id if active_shelf else ''), sort=sort_by, tag=tag_filter, via=via_filter, status=status_filter) %}
+  {% set sorts = [('recent', 'Recently added'), ('added', 'Date added'), ('title', 'Title'), ('author', 'Author')] + ([('finished', 'Date finished')] if status_filter == 'read' else []) %}
+
+  <!-- Row 1: lists + actions -->
+  <div class="d-flex align-items-center gap-2 mb-3">
+    <ul class="nav nav-pills list-tabs flex-nowrap overflow-auto me-auto">
+      {% for s in shelves %}
+        <li class="nav-item"><a class="nav-link text-nowrap {% if not all_shelves and active_shelf and s.id == active_shelf.id %}active{% endif %}"
+           href="{{ url_for('index', shelf=s.id) }}">{{ s.name }} <span class="count">{{ shelf_counts.get(s.id, 0) }}</span></a></li>
+      {% endfor %}
+      {% for key in ('to_read', 'read') %}
+        <li class="nav-item"><a class="nav-link text-nowrap {% if all_shelves and status_filter == key %}active{% endif %}"
+           href="{{ url_for('index', status=key) }}">{{ statuses[key] }} <span class="count">{{ status_counts.get(key, 0) }}</span></a></li>
+      {% endfor %}
+    </ul>
     {% if can_edit %}
-    <div>
-      <button class="btn btn-warning me-2" data-bs-toggle="modal" data-bs-target="#scanModal">
-        <i class="bi bi-upc-scan me-1"></i>Scan
-      </button>
-      <button class="btn btn-success me-2" data-bs-toggle="modal" data-bs-target="#manualModal">
-        <i class="bi bi-pencil-square me-1"></i>Add Manually
-      </button>
-      <a href="{{ url_for('manage_tags', shelf=active_shelf.id if active_shelf else '') }}" class="btn btn-outline-secondary">
-        <i class="bi bi-tags me-1"></i>Manage Tags
-      </a>
-      <form action="{{ url_for('fetch_covers') }}" method="post" class="d-inline ms-2">
-        <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-        <div class="btn-group">
-          <button type="submit" class="btn btn-outline-secondary">
-            <i class="bi bi-cloud-download me-1"></i>Get Covers
-          </button>
-          <button type="submit" name="rematch" value="1" class="btn btn-outline-secondary"
-                  title="Re-check every cover against Open Library (exact title + author only). Uploaded covers are never touched."
-                  onclick="return confirm('Re-check all covers? Books with an exact match get the Open Library cover; everything else (and uploaded covers) stays as is.');">
-            <i class="bi bi-arrow-repeat"></i>
-          </button>
-        </div>
-      </form>
-      <button class="btn btn-primary ms-2" data-bs-toggle="modal" data-bs-target="#importModal">
-        <i class="bi bi-file-earmark-arrow-up me-1"></i>Import CSV
-      </button>
+    <div class="dropdown d-none d-md-block">
+      <button class="btn btn-outline-secondary btn-sm dropdown-toggle" data-bs-toggle="dropdown"><i class="bi bi-plus-lg"></i><span class="ms-1">Add</span></button>
+      <ul class="dropdown-menu dropdown-menu-end">
+        <li><button class="dropdown-item" data-bs-toggle="modal" data-bs-target="#scanModal"><i class="bi bi-upc-scan me-2"></i>Scan a barcode</button></li>
+        <li><button class="dropdown-item" type="button" data-add-online><i class="bi bi-globe me-2"></i>Search online</button></li>
+        <li><button class="dropdown-item" data-bs-toggle="modal" data-bs-target="#manualModal"><i class="bi bi-pencil-square me-2"></i>Add manually</button></li>
+        <li><button class="dropdown-item" data-bs-toggle="modal" data-bs-target="#importModal"><i class="bi bi-file-earmark-arrow-up me-2"></i>Import CSV</button></li>
+      </ul>
+    </div>
+    <div class="dropdown">
+      <button class="btn btn-outline-secondary btn-sm" data-bs-toggle="dropdown" aria-label="More"><i class="bi bi-three-dots"></i></button>
+      <ul class="dropdown-menu dropdown-menu-end">
+        <li class="d-md-none"><button class="dropdown-item" type="button" data-add-online><i class="bi bi-globe me-2"></i>Search online</button></li>
+        <li class="d-md-none"><button class="dropdown-item" data-bs-toggle="modal" data-bs-target="#manualModal"><i class="bi bi-pencil-square me-2"></i>Add manually</button></li>
+        <li class="d-md-none"><button class="dropdown-item" data-bs-toggle="modal" data-bs-target="#importModal"><i class="bi bi-file-earmark-arrow-up me-2"></i>Import CSV</button></li>
+        <li class="d-md-none"><hr class="dropdown-divider"></li>
+        <li><a class="dropdown-item" href="{{ url_for('manage_tags', shelf=active_shelf.id if active_shelf else '') }}"><i class="bi bi-tags me-2"></i>Manage tags</a></li>
+        <li><hr class="dropdown-divider"></li>
+        <li>
+          <form action="{{ url_for('fetch_covers') }}" method="post" class="m-0">
+            <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
+            <button class="dropdown-item" type="submit"><i class="bi bi-cloud-download me-2"></i>Get missing covers</button>
+            <button class="dropdown-item" type="submit" name="rematch" value="1"
+                    onclick="return confirm('Re-check all covers? Books with an exact title + author match get the Open Library cover; everything else (and uploaded covers) stays as is.');">
+              <i class="bi bi-arrow-repeat me-2"></i>Re-check all covers</button>
+          </form>
+        </li>
+      </ul>
     </div>
     {% endif %}
   </div>
-  
-  <!-- Library search -->
-  <div class="mb-4">
-    <div class="library-search-wrapper d-flex align-items-center gap-2">
+
+  <!-- Row 2: search + sort + filter -->
+  <div class="d-flex align-items-center gap-2 mb-2">
+    <div class="library-search-wrapper d-flex align-items-center gap-2 flex-grow-1">
       <i class="bi bi-search"></i>
-      <input type="text" class="flex-grow-1" id="librarySearch" placeholder="Search your library..." autocomplete="off">
-      <button id="clearLibrarySearch" style="display: none;">
-        <i class="bi bi-x-lg"></i>
-      </button>
+      <input type="search" class="flex-grow-1" id="librarySearch" placeholder="Search your books…" autocomplete="off" aria-label="Search your books">
     </div>
-    <small class="text-muted ms-1 mt-1 d-block" id="searchResultCount" style="display: none;"></small>
+    <div class="dropdown">
+      <button class="btn btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown"><i class="bi bi-sort-down"></i><span class="d-none d-md-inline ms-1">{% for k, label in sorts if k == sort_by %}{{ label }}{% else %}Sort{% endfor %}</span></button>
+      <ul class="dropdown-menu dropdown-menu-end">
+        {% for key, label in sorts %}
+          <li><a class="dropdown-item {% if sort_by == key %}active{% endif %}" href="{{ url_for('index', **dict(f, sort=key)) }}">{{ label }}</a></li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% if all_tags or (via_counts and via_counts|length > 1) %}
+    <div class="dropdown">
+      <button class="btn btn-outline-secondary dropdown-toggle {% if tag_filter or via_filter %}active{% endif %}" data-bs-toggle="dropdown" data-bs-auto-close="outside"><i class="bi bi-funnel"></i><span class="d-none d-md-inline ms-1">Filter</span></button>
+      <div class="dropdown-menu dropdown-menu-end p-3 filter-menu">
+        {% if all_tags %}
+        <div class="small text-muted mb-2">Tag</div>
+        <div class="d-flex flex-wrap gap-1 mb-3">
+          {% for tag in all_tags %}
+            <a href="{{ url_for('index', **dict(f, tag='' if tag == tag_filter else tag)) }}" class="btn btn-sm {{ 'btn-accent' if tag == tag_filter else 'btn-outline-secondary' }}">{{ tag }}</a>
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% if via_counts and via_counts|length > 1 %}
+        <div class="small text-muted mb-2">Added via</div>
+        <div class="d-flex flex-wrap gap-1">
+          {% for via, count in via_counts %}
+            <a href="{{ url_for('index', **dict(f, via='' if via == via_filter else via)) }}" class="btn btn-sm {{ 'btn-accent' if via == via_filter else 'btn-outline-secondary' }}">{{ via|capitalize }} <span class="opacity-75">{{ count }}</span></a>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3 small" id="searchMeta">
+    {% if tag_filter %}<a class="filter-chip" href="{{ url_for('index', **dict(f, tag='')) }}">Tag: {{ tag_filter }} <i class="bi bi-x"></i></a>{% endif %}
+    {% if via_filter %}<a class="filter-chip" href="{{ url_for('index', **dict(f, via='')) }}">Added via {{ via_filter }} <i class="bi bi-x"></i></a>{% endif %}
+    <span class="text-muted" id="searchResultCount"></span>
+    {% if can_edit %}<button class="btn btn-link btn-sm p-0 d-none" type="button" id="searchOnlineLink"></button>{% endif %}
   </div>
 
-  <!-- Sort controls -->
-  <div class="mb-3">
-    <div class="btn-group" role="group" aria-label="Sort options">
-      <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='recent') }}" 
-         class="btn btn-sm {{ 'btn-primary' if sort_by == 'recent' else 'btn-outline-primary' }}">
-        <i class="bi bi-clock-history me-1"></i>Recently Added
-      </a>
-      <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='added', tag=tag_filter, via=via_filter) }}" 
-         class="btn btn-sm {{ 'btn-primary' if sort_by == 'added' else 'btn-outline-primary' }}">
-        <i class="bi bi-calendar-event me-1"></i>Date Added
-      </a>
-      <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='title') }}" 
-         class="btn btn-sm {{ 'btn-primary' if sort_by == 'title' else 'btn-outline-primary' }}">
-        <i class="bi bi-sort-alpha-down me-1"></i>Title
-      </a>
-      <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='author') }}" 
-         class="btn btn-sm {{ 'btn-primary' if sort_by == 'author' else 'btn-outline-primary' }}">
-        <i class="bi bi-person me-1"></i>Author
-      </a>
-    </div>
-  </div>
-
-  <!-- Added-via filter -->
-  {% if via_counts and via_counts|length > 1 or via_filter %}
-  <div class="mb-3">
-    <div class="d-flex align-items-center flex-wrap gap-2">
-      <span class="text-muted small me-2"><i class="bi bi-box-arrow-in-down me-1"></i>Added via:</span>
-      {% if via_filter %}
-        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag_filter) }}" class="btn btn-sm btn-outline-secondary">
-          <i class="bi bi-x-circle me-1"></i>Clear
-        </a>
-      {% endif %}
-      {% for via, count in via_counts %}
-        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag_filter, via=via) }}"
-           class="btn btn-sm {{ 'btn-primary' if via == via_filter else 'btn-outline-secondary' }}">
-          {{ via|capitalize }} <span class="opacity-75">{{ count }}</span>
-        </a>
-      {% endfor %}
-    </div>
-  </div>
-  {% endif %}
-
-  <!-- Tag filter -->
-  {% if all_tags %}
-  <div class="mb-4">
-    <div class="d-flex align-items-center flex-wrap gap-2">
-      <span class="text-muted small me-2"><i class="bi bi-tags me-1"></i>Filter by tag:</span>
-      {% if tag_filter %}
-        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by) }}" 
-           class="btn btn-sm btn-outline-secondary">
-          <i class="bi bi-x-circle me-1"></i>Clear
-        </a>
-      {% endif %}
-      {% for tag in all_tags %}
-        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag, via=via_filter) }}" 
-           class="btn btn-sm {{ 'btn-primary' if tag == tag_filter else 'btn-outline-secondary' }}">
-          {{ tag }}
-        </a>
-      {% endfor %}
-    </div>
-  </div>
-  {% endif %}
-
-  <!-- Books on active shelf -->
+  <!-- Books -->
   {% if books %}
-  <div class="row g-3">
+  <div class="row g-3" id="bookGrid">
     {% for b in books %}
-      <div class="col-6 col-sm-4 col-md-3 col-lg-2">
-        <div class="card h-100">
-          {% if can_edit %}
-          <form action="{{ url_for('delete_from_shelf', book_id=b.id) }}" method="post">
-            <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-            <button class="remove-btn" type="submit" title="Remove from shelf">
-              <i class="bi bi-x-lg"></i>
-            </button>
-          </form>
-          {% endif %}
-          <img src="{{ b.cover_url or 'https://via.placeholder.com/400x600?text=No+Cover' }}" class="card-img-top" alt="Cover">
-          <div class="card-body d-flex flex-column">
-            <h6 class="card-title mb-1">{{ b.title }}</h6>
-            <div class="text-muted small mb-2">{{ b.author }}</div>
-            <div class="small mb-2">{{ b.genre or '—' }}</div>
-            {% if b.release_date and b.release_date > today %}
-              <div class="mb-2"><span class="badge text-bg-warning" style="font-size: 0.7rem;"><i class="bi bi-hourglass-split me-1"></i>Coming {{ b.release_date }}</span></div>
+      <div class="col-6 col-sm-4 col-md-3 col-lg-2 book-col">
+        <div class="book-card">
+          <a href="{{ url_for('book_page', book_id=b.id) }}" class="cover-link" id="book-{{ b.id }}">
+            {% if b.cover_url %}
+              <img src="{{ b.cover_url }}" class="cover" alt="" loading="lazy">
             {% endif %}
-            <div class="text-muted mb-2" style="font-size: 0.7rem;" title="Added via {{ b.added_via or 'unknown' }}">
-              <i class="bi bi-calendar-plus me-1"></i>{{ b.added_date or '—' }}{% if b.added_via %} · {{ b.added_via }}{% endif %}
+            <div class="cover-fallback cover-c{{ b.id % 6 }}" {% if b.cover_url %}hidden{% endif %}>
+              <span class="cf-title">{{ b.title }}</span><span class="cf-author">{{ b.author }}</span>
             </div>
-            {% if book_tags.get(b.id) %}
-              <div class="mb-2">
-                {% for tag_name, tag_color in book_tags.get(b.id, []) %}
-                  <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', tag=tag_name) }}" 
-                     class="badge tag-{{ tag_color }} text-decoration-none" style="font-size: 0.7rem;">
-                    {{ tag_name }}
-                  </a>
-                {% endfor %}
-              </div>
-            {% endif %}
-            {% if can_edit %}
-            <button class="btn btn-sm btn-outline-secondary mt-auto" data-bs-toggle="modal" data-bs-target="#tagModal{{ b.id }}" style="font-size: 0.75rem;">
-              <i class="bi bi-tags me-1"></i>Tags
-            </button>
-            <button class="btn btn-sm btn-outline-primary mt-2" data-bs-toggle="modal" data-bs-target="#editionModal{{ b.id }}" style="font-size: 0.75rem;">
-              <i class="bi bi-globe me-1"></i>{{ b.edition or 'US' }}
-            </button>
-            {% endif %}
+          </a>
+          {% if can_edit %}
+          <div class="card-actions status-toggle" data-book="{{ b.id }}" data-status="{{ b.status or 'unread' }}">
+            <button type="button" class="{{ 'on' if b.status == 'to_read' }}" data-set="to_read" title="To Read" aria-label="To Read"><i class="bi bi-bookmark-star"></i></button>
+            <button type="button" class="{{ 'on' if b.status == 'read' }}" data-set="read" title="{{ 'Finished ' ~ b.finished_date if b.finished_date else 'Read' }}" aria-label="Read"><i class="bi bi-check2"></i></button>
           </div>
+          {% endif %}
+          <a href="{{ url_for('book_page', book_id=b.id) }}" class="book-meta">
+            <span class="book-title">{{ b.title }}</span>
+            <span class="book-author">{{ b.author }}</span>
+          </a>
+          {% set tags = book_tags.get(b.id, []) %}
+          {% if tags or b.status in ('to_read', 'read') or (b.release_date and b.release_date > today) %}
+          <div class="book-badges">
+            {% if b.status == 'to_read' %}<span class="badge badge-status">To Read</span>{% elif b.status == 'read' %}<span class="badge badge-status read">Read</span>{% endif %}
+            {% if b.release_date and b.release_date > today %}<span class="badge text-bg-warning">Coming {{ b.release_date }}</span>{% endif %}
+            {% for tag_name, tag_color in tags[:3] %}<span class="badge tag-{{ tag_color }}">{{ tag_name }}</span>{% endfor %}
+            {% if tags|length > 3 %}<span class="badge text-bg-secondary">+{{ tags|length - 3 }}</span>{% endif %}
+          </div>
+          {% endif %}
         </div>
       </div>
     {% endfor %}
   </div>
   {% else %}
-    <p class="text-muted">This shelf is empty. Search above to add books.</p>
+    <p class="text-muted py-5 text-center">{{ 'No books match.' if tag_filter or via_filter else 'Nothing here yet. Scan a book to add it.' }}</p>
   {% endif %}
 
-  <!-- Tag Edit Modals for each book -->
-  {% for b in books %}
-  <div class="modal fade" id="tagModal{{ b.id }}" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
-      <div class="modal-content tag-modal">
-        <div class="modal-header border-0 pb-0">
-          <div>
-            <h5 class="modal-title fw-bold mb-1">Manage Tags</h5>
-            <p class="text-muted small mb-0">{{ b.title }}</p>
-          </div>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-        </div>
-        <div class="modal-body pt-3">
-          <!-- Available tags to select -->
-          {% if library_tags %}
-          <div class="mb-4">
-            <label class="form-label small fw-bold text-muted mb-2">
-              <i class="bi bi-collection me-1"></i>SELECT EXISTING TAGS
-            </label>
-            <div class="d-flex flex-wrap gap-2">
-              {% set current_tag_names = dict(book_tags.get(b.id, [])).keys() %}
-              {% for lib_tag_name, lib_tag_color in library_tags %}
-                <div class="tag-chip-wrapper">
-                  {% if lib_tag_name in current_tag_names %}
-                    <!-- Tag is on this book - show as selected with remove button -->
-                    <form action="{{ url_for('remove_tag', book_id=b.id, tag_name=lib_tag_name) }}" method="post" class="d-inline">
-                      <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-                      <button type="submit" class="tag-chip tag-chip-selected tag-{{ lib_tag_color }}">
-                        <i class="bi bi-check-circle-fill me-1"></i>{{ lib_tag_name }}
-                        <i class="bi bi-x ms-1"></i>
-                      </button>
-                    </form>
-                  {% else %}
-                    <!-- Tag not on this book - show as unselected with add button -->
-                    <form action="{{ url_for('add_tag', book_id=b.id) }}" method="post" class="d-inline">
-                      <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-                      <input type="hidden" name="tag_name" value="{{ lib_tag_name }}">
-                      <input type="hidden" name="color" value="{{ lib_tag_color }}">
-                      <button type="submit" class="tag-chip tag-chip-unselected tag-{{ lib_tag_color }}-outline">
-                        <i class="bi bi-plus-circle me-1"></i>{{ lib_tag_name }}
-                      </button>
-                    </form>
-                  {% endif %}
-                  <!-- Delete tag permanently button -->
-                  <form action="{{ url_for('delete_tag', tag_name=lib_tag_name) }}" method="post" class="tag-delete-form">
-                    <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-                    <input type="hidden" name="return_to" value="index">
-                    <button type="submit" class="tag-delete-btn" title="Delete tag from library" data-confirm="Delete “{{ lib_tag_name }}” from entire library?" onclick="return confirm(this.dataset.confirm);">
-                      <i class="bi bi-trash3-fill"></i>
-                    </button>
-                  </form>
-                </div>
-              {% endfor %}
-            </div>
-          </div>
-          {% endif %}
-          
-          <!-- Create new tag -->
-          <div class="new-tag-section">
-            <label class="form-label small fw-bold text-muted mb-2">
-              <i class="bi bi-plus-circle me-1"></i>CREATE NEW TAG
-            </label>
-            <form action="{{ url_for('add_tag', book_id=b.id) }}" method="post">
-              <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-              <div class="mb-2">
-                <input type="text" class="form-control" name="tag_name" placeholder="Tag name" required>
-              </div>
-              <div class="d-flex gap-2 align-items-center">
-                <div class="color-picker-group flex-grow-1">
-                  <input type="radio" class="btn-check" name="color" value="blue" id="color-blue-{{ b.id }}" checked>
-                  <label class="btn color-btn color-btn-blue" for="color-blue-{{ b.id }}" title="Blue"></label>
-                  
-                  <input type="radio" class="btn-check" name="color" value="green" id="color-green-{{ b.id }}">
-                  <label class="btn color-btn color-btn-green" for="color-green-{{ b.id }}" title="Green"></label>
-                  
-                  <input type="radio" class="btn-check" name="color" value="red" id="color-red-{{ b.id }}">
-                  <label class="btn color-btn color-btn-red" for="color-red-{{ b.id }}" title="Red"></label>
-                  
-                  <input type="radio" class="btn-check" name="color" value="yellow" id="color-yellow-{{ b.id }}">
-                  <label class="btn color-btn color-btn-yellow" for="color-yellow-{{ b.id }}" title="Yellow"></label>
-                  
-                  <input type="radio" class="btn-check" name="color" value="purple" id="color-purple-{{ b.id }}">
-                  <label class="btn color-btn color-btn-purple" for="color-purple-{{ b.id }}" title="Purple"></label>
-                  
-                  <input type="radio" class="btn-check" name="color" value="pink" id="color-pink-{{ b.id }}">
-                  <label class="btn color-btn color-btn-pink" for="color-pink-{{ b.id }}" title="Pink"></label>
-                  
-                  <input type="radio" class="btn-check" name="color" value="orange" id="color-orange-{{ b.id }}">
-                  <label class="btn color-btn color-btn-orange" for="color-orange-{{ b.id }}" title="Orange"></label>
-                  
-                  <input type="radio" class="btn-check" name="color" value="gray" id="color-gray-{{ b.id }}">
-                  <label class="btn color-btn color-btn-gray" for="color-gray-{{ b.id }}" title="Gray"></label>
-                </div>
-                <button type="submit" class="btn btn-primary px-4">
-                  <i class="bi bi-plus-lg"></i>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-  {% endfor %}
-
-  <!-- Edition Switch Modals for each book -->
-  {% for b in books %}
-  <div class="modal fade" id="editionModal{{ b.id }}" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
-      <div class="modal-content">
-        <div class="modal-header border-0 pb-2">
-          <div>
-            <h5 class="modal-title fw-bold mb-1">
-              <i class="bi bi-globe2 me-2"></i>Switch Edition
-            </h5>
-            <p class="text-muted small mb-0">{{ b.title }}</p>
-          </div>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-        </div>
-        <div class="modal-body pt-3">
-          <p class="text-muted small mb-3">
-            <i class="bi bi-info-circle me-1"></i>Select a region to fetch the local edition with updated cover and details
-          </p>
-          <div class="row g-3">
-            <div class="col-6">
-              <form action="{{ url_for('switch_edition', book_id=b.id) }}" method="post" class="h-100">
-                <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-                <input type="hidden" name="edition" value="US">
-                <button type="submit" class="edition-card w-100 border-0 text-center {% if b.edition == 'US' %}active{% endif %}">
-                  <span class="edition-flag">🇺🇸</span>
-                  <div class="edition-name">United States</div>
-                  <div class="edition-code">US</div>
-                </button>
-              </form>
-            </div>
-            <div class="col-6">
-              <form action="{{ url_for('switch_edition', book_id=b.id) }}" method="post" class="h-100">
-                <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-                <input type="hidden" name="edition" value="GB">
-                <button type="submit" class="edition-card w-100 border-0 text-center {% if b.edition == 'GB' %}active{% endif %}">
-                  <span class="edition-flag">🇬🇧</span>
-                  <div class="edition-name">United Kingdom</div>
-                  <div class="edition-code">UK</div>
-                </button>
-              </form>
-            </div>
-            <div class="col-6">
-              <form action="{{ url_for('switch_edition', book_id=b.id) }}" method="post" class="h-100">
-                <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-                <input type="hidden" name="edition" value="CA">
-                <button type="submit" class="edition-card w-100 border-0 text-center {% if b.edition == 'CA' %}active{% endif %}">
-                  <span class="edition-flag">🇨🇦</span>
-                  <div class="edition-name">Canada</div>
-                  <div class="edition-code">CA</div>
-                </button>
-              </form>
-            </div>
-            <div class="col-6">
-              <form action="{{ url_for('switch_edition', book_id=b.id) }}" method="post" class="h-100">
-                <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-                <input type="hidden" name="edition" value="AU">
-                <button type="submit" class="edition-card w-100 border-0 text-center {% if b.edition == 'AU' %}active{% endif %}">
-                  <span class="edition-flag">🇦🇺</span>
-                  <div class="edition-name">Australia</div>
-                  <div class="edition-code">AU</div>
-                </button>
-              </form>
-            </div>
-          </div>
-          
-          <hr class="my-4">
-          
-          <!-- Manual cover upload -->
-          <div class="new-tag-section">
-            <label class="form-label small fw-bold text-muted mb-2">
-              <i class="bi bi-cloud-upload me-1"></i>MANUAL OVERRIDE - UPLOAD CUSTOM COVER
-            </label>
-            <form action="{{ url_for('upload_cover', book_id=b.id) }}" method="post" enctype="multipart/form-data">
-              <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-              <div class="mb-2">
-                <input type="file" class="form-control" name="cover_file" accept="image/*" required>
-              </div>
-              <button type="submit" class="btn btn-primary w-100">
-                <i class="bi bi-upload me-2"></i>Upload Custom Cover
-              </button>
-              <small class="text-muted d-block mt-2">
-                <i class="bi bi-info-circle me-1"></i>Supports PNG, JPG, JPEG, GIF, WebP (max 16MB)
-              </small>
-            </form>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-  {% endfor %}
-
-  <!-- Search results -->
-  {% if results %}
-    <hr class="my-4">
-    <h2 class="section-title">Search Results{% if query %} for “{{ query }}”{% endif %}</h2>
-    <div class="row g-3 mt-1">
-      {% for r in results %}
-        <div class="col-6 col-sm-4 col-md-3 col-lg-2">
-          <div class="card h-100">
-            <img src="{{ r.cover_url or 'https://via.placeholder.com/400x600?text=No+Cover' }}" class="card-img-top" alt="Cover">
-            <div class="card-body d-flex flex-column">
-              <h6 class="card-title mb-1">{{ r.title }}</h6>
-              <div class="text-muted small mb-2">{{ r.author }}</div>
-              <div class="small mb-3">{{ r.genre }}</div>
-              <form action="{{ url_for('add') }}" method="post" class="mt-auto">
-                <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-                <input type="hidden" name="isbn" value="{{ r.isbn }}">
-                <input type="hidden" name="title" value="{{ r.title }}">
-                <input type="hidden" name="author" value="{{ r.author }}">
-                <input type="hidden" name="genre" value="{{ r.genre }}">
-                <input type="hidden" name="cover_url" value="{{ r.cover_url }}">
-                <button class="btn btn-success w-100" type="submit">
-                  <i class="bi bi-plus-circle me-1"></i>Add
-                </button>
-              </form>
-            </div>
-          </div>
-        </div>
-      {% endfor %}
-    </div>
-  {% endif %}
 </div>
 
 <!-- Import CSV Modal -->
@@ -501,62 +213,7 @@
   </div>
 </div>
 
-{% if can_edit %}
-<!-- Scan Modal (USB barcode scanners type the ISBN + Enter) -->
-<div class="modal fade" id="scanModal" tabindex="-1" aria-labelledby="scanModalLabel" aria-hidden="true">
-  <div class="modal-dialog modal-dialog-centered">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h5 class="modal-title" id="scanModalLabel"><i class="bi bi-upc-scan me-2"></i>Scan Books</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-      </div>
-      <div class="modal-body">
-        <form id="scanForm" class="mb-3" autocomplete="off">
-          <input type="text" class="form-control form-control-lg text-center" id="scanInput" inputmode="numeric"
-                 placeholder="Scan a barcode or type an ISBN" aria-label="ISBN">
-        </form>
-        <div class="d-flex gap-2 align-items-center mb-3">
-          <select class="form-select form-select-sm" id="scanShelf" aria-label="Shelf" style="max-width: 50%;">
-            {% for s in shelves %}
-              <option value="{{ s.id }}" {% if active_shelf and s.id == active_shelf.id %}selected{% endif %}>{{ s.name }}</option>
-            {% endfor %}
-          </select>
-          <div class="form-check form-switch m-0 ms-auto">
-            <input class="form-check-input" type="checkbox" role="switch" id="scanQuickAdd">
-            <label class="form-check-label small" for="scanQuickAdd">Quick add every scan</label>
-          </div>
-        </div>
-        <div id="scanResult"></div>
-        <ul class="list-unstyled small mb-0 mt-3" id="scanLog"></ul>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Done</button>
-      </div>
-    </div>
-  </div>
-</div>
-{% endif %}
-
-<!-- Rename Library Modal -->
-<div class="modal fade" id="renameModal" tabindex="-1" aria-labelledby="renameModalLabel" aria-hidden="true">
-  <div class="modal-dialog modal-dialog-centered modal-sm">
-    <div class="modal-content">
-      <form action="{{ url_for('rename_library') }}" method="post">
-        <div class="modal-header">
-          <h5 class="modal-title" id="renameModalLabel">Rename Library</h5>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-        </div>
-        <div class="modal-body">
-          <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
-          <input type="text" class="form-control" name="library_name" value="{{ library_name }}" maxlength="60" required>
-        </div>
-        <div class="modal-footer">
-          <button type="submit" class="btn btn-primary">Save</button>
-        </div>
-      </form>
-    </div>
-  </div>
-</div>
+{% if can_edit %}{% include '_scan_modal.html' %}{% endif %}
 
 <!-- Manual Add Modal (books not in any API yet, e.g. announced / pre-release) -->
 <div class="modal fade" id="manualModal" tabindex="-1" aria-labelledby="manualModalLabel" aria-hidden="true">
@@ -645,268 +302,108 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+{% if can_edit %}
+<script src="{{ url_for('static', filename='js/book.js') }}"></script>
+<script src="{{ url_for('static', filename='js/scan.js') }}"></script>
+<script src="{{ url_for('static', filename='js/camera.js') }}"></script>
+{% endif %}
 <script>
-// Wait for page to fully load
 document.addEventListener('DOMContentLoaded', function() {
-  
-  // === LIBRARY SEARCH (instant search within your library) ===
-  const librarySearch = document.getElementById('librarySearch');
-  const clearLibrarySearch = document.getElementById('clearLibrarySearch');
-  const searchResultCount = document.getElementById('searchResultCount');
-  
-  if (librarySearch) {
-    librarySearch.addEventListener('input', function() {
-      const searchText = this.value.toLowerCase();
-      const allBooks = document.querySelectorAll('.row.g-3 > div[class*="col-"]');
-      let count = 0;
-      
-      allBooks.forEach(function(bookDiv) {
-        const card = bookDiv.querySelector('.card');
-        if (!card) return;
-        
-        const allText = bookDiv.textContent.toLowerCase();
-        
-        if (!searchText || allText.includes(searchText)) {
-          bookDiv.style.display = '';
-          count++;
-        } else {
-          bookDiv.style.display = 'none';
-        }
-      });
-      
-      if (searchText) {
-        clearLibrarySearch.style.display = 'block';
-        searchResultCount.textContent = count + ' book' + (count !== 1 ? 's' : '');
-        searchResultCount.style.display = 'block';
-      } else {
-        clearLibrarySearch.style.display = 'none';
-        searchResultCount.style.display = 'none';
-      }
-    });
-    
-    clearLibrarySearch.addEventListener('click', function() {
-      librarySearch.value = '';
-      document.querySelectorAll('.row.g-3 > div[class*="col-"]').forEach(function(div) {
-        div.style.display = '';
-      });
-      clearLibrarySearch.style.display = 'none';
-      searchResultCount.style.display = 'none';
-      librarySearch.focus();
-    });
-  }
-  
-  // Escape API text before putting it into HTML (titles can contain quotes or <, >)
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const placeholder = '{{ url_for("static", filename="img/no-cover.svg") }}';
 
-  // === BARCODE SCANNING (USB scanners act as a keyboard: fast digits, then Enter) ===
-  const scanModalEl = document.getElementById('scanModal');
-  if (scanModalEl) {
-    const scanModal = new bootstrap.Modal(scanModalEl);
-    const scanForm = document.getElementById('scanForm');
-    const scanInput = document.getElementById('scanInput');
-    const scanShelf = document.getElementById('scanShelf');
-    const scanQuick = document.getElementById('scanQuickAdd');
-    const scanResult = document.getElementById('scanResult');
-    const scanLog = document.getElementById('scanLog');
-    let addedSomething = false;
-    let pending = null;
+  // Broken, blank (1x1) or Google "image not available" (300x391) covers fall back to the title spine
+  const noCover = (img) => img.naturalWidth < 10 || (img.naturalWidth === 300 && img.naturalHeight === 391);
+  document.querySelectorAll('.cover-link img.cover').forEach(img => {
+    const fallback = () => { img.nextElementSibling?.removeAttribute('hidden'); img.remove(); };
+    img.addEventListener('error', fallback);
+    img.addEventListener('load', () => { if (noCover(img)) fallback(); });
+    if (img.complete && img.naturalWidth && noCover(img)) fallback();
+  });
 
-    try { scanQuick.checked = localStorage.getItem('hauslib.quickAdd') === '1'; } catch (e) {}
-    scanQuick.addEventListener('change', () => {
-      try { localStorage.setItem('hauslib.quickAdd', scanQuick.checked ? '1' : '0'); } catch (e) {}
+  // === LIBRARY SEARCH (filters as you type; offers an online search) ===
+  const librarySearch = document.getElementById('librarySearch');
+  const resultCount = document.getElementById('searchResultCount');
+  const onlineLink = document.getElementById('searchOnlineLink');
+  librarySearch.addEventListener('input', () => {
+    const q = librarySearch.value.trim().toLowerCase();
+    let count = 0;
+    document.querySelectorAll('.book-col').forEach(col => {
+      const hit = !q || col.textContent.toLowerCase().includes(q);
+      col.style.display = hit ? '' : 'none';
+      if (hit) count++;
     });
+    resultCount.textContent = q ? `${count} book${count !== 1 ? 's' : ''}` : '';
+    if (onlineLink) {
+      onlineLink.classList.toggle('d-none', !q);
+      onlineLink.textContent = `Search online for “${librarySearch.value.trim()}”`;
+    }
+  });
+  librarySearch.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && onlineLink && !document.querySelector('.book-col:not([style*="none"])')) searchOnline(librarySearch.value.trim());
+  });
+  onlineLink?.addEventListener('click', () => searchOnline(librarySearch.value.trim()));
+  document.querySelectorAll('[data-add-online]').forEach(btn => btn.addEventListener('click', () => {
+    const q = librarySearch.value.trim();
+    if (q) return searchOnline(q);
+    librarySearch.focus();
+    librarySearch.placeholder = 'Type a title or author, then pick “Search online”';
+  }));
 
-    scanModalEl.addEventListener('shown.bs.modal', () => scanInput.focus());
-    scanModalEl.addEventListener('hidden.bs.modal', () => { if (addedSomething) location.reload(); });
-
-    const logLine = (icon, cls, text) => {
-      scanLog.insertAdjacentHTML('afterbegin', `<li class="${cls}"><i class="bi ${icon} me-1"></i>${esc(text)}</li>`);
-    };
-
-    async function addBook(book) {
+  // === READING STATUS (one click: To Read / Read; click again to clear) ===
+  document.querySelectorAll('.status-toggle').forEach(group => {
+    group.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-set]');
+      if (!btn) return;
+      const next = group.dataset.status === btn.dataset.set ? 'unread' : btn.dataset.set;
       const fd = new FormData();
-      for (const k of ['isbn', 'title', 'author', 'genre', 'cover_url']) fd.append(k, book[k] || '');
-      fd.append('shelf_id', scanShelf.value);
-      fd.append('added_via', 'scan');
-      const r = await fetch('{{ url_for("api_add") }}', { method: 'POST', body: fd });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || 'Could not add');
-      const shelfName = scanShelf.options[scanShelf.selectedIndex].text;
-      if (data.already) {
-        logLine('bi-info-circle', 'text-warning', `${book.title} was already on ${shelfName}`);
-      } else {
-        addedSomething = true;
-        logLine('bi-check-circle', 'text-success', `${book.title} added to ${shelfName}`);
-      }
-    }
-
-    function showBook(book, shelves) {
-      pending = book;
-      scanResult.innerHTML = `
-        <div class="d-flex gap-3 align-items-start">
-          <img src="${esc(book.cover_url) || 'https://via.placeholder.com/80x120?text=?'}" alt="" style="width: 80px; border-radius: 6px;">
-          <div class="flex-grow-1">
-            <div class="fw-bold">${esc(book.title)}</div>
-            <div class="text-muted small">${esc(book.author)}</div>
-            <div class="small text-secondary mb-2">ISBN ${esc(book.isbn)}</div>
-            ${shelves ? `<div class="small text-warning mb-2"><i class="bi bi-bookmark-check me-1"></i>Already on: ${esc(shelves)}</div>` : ''}
-            <button class="btn btn-success btn-sm" id="scanAddBtn"><i class="bi bi-plus-circle me-1"></i>Add (Enter)</button>
-          </div>
-        </div>`;
-      document.getElementById('scanAddBtn').addEventListener('click', addPending);
-    }
-
-    async function addPending() {
-      if (!pending) return;
-      const book = pending;
-      pending = null;
-      scanResult.innerHTML = '';
-      try { await addBook(book); } catch (e) { logLine('bi-exclamation-triangle', 'text-danger', e.message); }
-      scanInput.focus();
-    }
-
-    async function lookup(isbn) {
-      scanResult.innerHTML = `<div class="text-center py-3"><div class="spinner-border spinner-border-sm text-primary"></div> Looking up ${esc(isbn)}…</div>`;
-      try {
-        const r = await fetch('{{ url_for("lookup_isbn_route") }}?isbn=' + encodeURIComponent(isbn));
-        const data = await r.json();
-        if (!r.ok) {
-          scanResult.innerHTML = `<div class="alert alert-warning py-2 small mb-0">${esc(data.error)}</div>`;
-          return;
-        }
-        if (scanQuick.checked) {
-          scanResult.innerHTML = '';
-          await addBook(data.book);
-        } else {
-          showBook(data.book, data.shelves);
-        }
-      } catch (e) {
-        scanResult.innerHTML = `<div class="alert alert-danger py-2 small mb-0">Lookup failed. Check the connection and try again.</div>`;
-      }
-    }
-
-    scanForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const isbn = scanInput.value.trim();
-      scanInput.value = '';
-      if (isbn) lookup(isbn);
-      else addPending();  // Enter on an empty box confirms the shown book
+      fd.append('status', next);
+      const r = await fetch(`/api/book/${group.dataset.book}/status`, { method: 'POST', body: fd });
+      if (!r.ok) return;
+      group.dataset.status = next;
+      group.querySelectorAll('[data-set]').forEach(b => b.classList.toggle('on', b.dataset.set === next));
     });
+  });
 
-    // Scans while the modal is closed: buffer fast keystrokes typed outside any input
-    let buf = '', last = 0;
-    document.addEventListener('keydown', (e) => {
-      if (scanModalEl.classList.contains('show')) return;
-      const tag = (e.target.tagName || '').toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
-      const now = performance.now();
-      if (now - last > 80) buf = '';
-      last = now;
-      if (/^[0-9Xx]$/.test(e.key)) {
-        buf += e.key;
-      } else if (e.key === 'Enter' && /^(97[89])?\d{9}[\dXx]$/.test(buf)) {
-        e.preventDefault();
-        const isbn = buf;
-        buf = '';
-        scanModal.show();
-        lookup(isbn);
-      }
-    });
-  }
-
-  // === ADD BOOK SEARCH (API search with modal popup) ===
-  const searchForm = document.getElementById('searchForm');
-  const searchModal = new bootstrap.Modal(document.getElementById('searchModal'));
+  // === ONLINE SEARCH (results in a modal) ===
+  const searchModalEl = document.getElementById('searchModal');
   const searchResults = document.getElementById('searchResults');
   const searchQueryDisplay = document.getElementById('searchQueryDisplay');
+  const shelfId = '{{ active_shelf.id if active_shelf and not all_shelves else '' }}';
 
-  if (searchForm) {
-    searchForm.addEventListener('submit', async function(e) {
-      e.preventDefault();
-      
-      const query = document.getElementById('searchQuery').value.trim();
-      const shelfId = document.getElementById('shelf_id').value;
-      const edition = 'US';
-      
-      if (!query) return;
-      
-      // Show modal with loading state
-      searchQueryDisplay.textContent = `Searching for "${query}"...`;
-      searchResults.innerHTML = `
+  async function searchOnline(query) {
+    if (!query || !searchModalEl) return;
+    searchQueryDisplay.textContent = `Searching for “${query}”…`;
+    searchResults.innerHTML = '<div class="text-center py-5"><div class="spinner-border text-primary" role="status"></div></div>';
+    bootstrap.Modal.getOrCreateInstance(searchModalEl).show();
+    try {
+      const fd = new FormData();
+      fd.append('query', query);
+      const data = await (await fetch('{{ url_for("search_api") }}', { method: 'POST', body: fd })).json();
+      searchQueryDisplay.textContent = `${data.results.length} result${data.results.length !== 1 ? 's' : ''} for “${query}”`;
+      searchResults.innerHTML = data.results.length ? `<div class="row g-3">${data.results.map(book => `
+        <div class="col-6 col-sm-4 col-md-3 col-lg-2">
+          <div class="book-card">
+            <div class="cover-link"><img src="${esc(book.cover_url) || placeholder}" class="cover" alt=""></div>
+            <div class="book-meta"><span class="book-title">${esc(book.title)}</span><span class="book-author">${esc(book.author)}</span></div>
+            <form action="{{ url_for('add') }}" method="post" class="mt-2">
+              <input type="hidden" name="shelf_id" value="${esc(shelfId)}">
+              <input type="hidden" name="isbn" value="${esc(book.isbn)}">
+              <input type="hidden" name="title" value="${esc(book.title)}">
+              <input type="hidden" name="author" value="${esc(book.author)}">
+              <input type="hidden" name="genre" value="${esc(book.genre)}">
+              <input type="hidden" name="cover_url" value="${esc(book.cover_url)}">
+              <button class="btn btn-accent btn-sm w-100" type="submit"><i class="bi bi-plus-lg me-1"></i>Add</button>
+            </form>
+          </div>
+        </div>`).join('')}</div>` : `
         <div class="text-center py-5">
-          <div class="spinner-border text-primary" role="status">
-            <span class="visually-hidden">Searching...</span>
-          </div>
-          <p class="text-muted mt-3">Searching...</p>
-        </div>
-      `;
-      searchModal.show();
-      
-      // Perform search
-      try {
-        const formData = new FormData();
-        formData.append('query', query);
-        formData.append('shelf_id', shelfId);
-        formData.append('edition', edition);
-        
-        const response = await fetch('{{ url_for("search_api") }}', {
-          method: 'POST',
-          body: formData
-        });
-        
-        const data = await response.json();
-        
-        searchQueryDisplay.textContent = `Found ${data.results.length} result${data.results.length !== 1 ? 's' : ''} for "${query}"`;
-        
-        if (data.results.length === 0) {
-          searchResults.innerHTML = `
-            <div class="text-center py-5">
-              <i class="bi bi-inbox" style="font-size: 4rem; color: var(--text-secondary);"></i>
-              <p class="text-muted mt-3 mb-2">No books found. Try a different search.</p>
-              <button class="btn btn-outline-success btn-sm" data-bs-dismiss="modal" data-bs-toggle="modal" data-bs-target="#manualModal">
-                <i class="bi bi-pencil-square me-1"></i>Add it manually
-              </button>
-            </div>
-          `;
-        } else {
-          searchResults.innerHTML = `
-            <div class="row g-3">
-              ${data.results.map(book => `
-                <div class="col-6 col-sm-4 col-md-3 col-lg-2">
-                  <div class="card h-100 search-result-card">
-                    <img src="${esc(book.cover_url) || 'https://via.placeholder.com/400x600?text=No+Cover'}" class="card-img-top" alt="Cover">
-                    <div class="card-body d-flex flex-column">
-                      <h6 class="card-title mb-1">${esc(book.title)}</h6>
-                      <div class="text-muted small mb-2">${esc(book.author)}</div>
-                      <div class="small mb-3">${esc(book.genre)}</div>
-                      <form action="{{ url_for('add') }}" method="post" class="mt-auto">
-                        <input type="hidden" name="shelf_id" value="${esc(shelfId)}">
-                        <input type="hidden" name="isbn" value="${esc(book.isbn)}">
-                        <input type="hidden" name="title" value="${esc(book.title)}">
-                        <input type="hidden" name="author" value="${esc(book.author)}">
-                        <input type="hidden" name="genre" value="${esc(book.genre)}">
-                        <input type="hidden" name="cover_url" value="${esc(book.cover_url)}">
-                        <input type="hidden" name="edition" value="${esc(edition)}">
-                        <button class="btn btn-success w-100" type="submit">
-                          <i class="bi bi-plus-circle me-1"></i>Add
-                        </button>
-                      </form>
-                    </div>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
-          `;
-        }
-      } catch (error) {
-        searchResults.innerHTML = `
-          <div class="text-center py-5">
-            <i class="bi bi-exclamation-triangle" style="font-size: 4rem; color: #ef4444;"></i>
-            <p class="text-muted mt-3 mb-0">Search failed. Please try again.</p>
-          </div>
-        `;
-      }
-    });
+          <p class="text-muted mb-3">No books found. Try a different search.</p>
+          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal" data-bs-toggle="modal" data-bs-target="#manualModal"><i class="bi bi-pencil-square me-1"></i>Add it manually</button>
+        </div>`;
+    } catch (error) {
+      searchResults.innerHTML = '<p class="text-center text-muted py-5">Search failed. Please try again.</p>';
+    }
   }
 });
 </script>

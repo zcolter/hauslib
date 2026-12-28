@@ -82,8 +82,14 @@
 
   <div class="card admin-card mb-3">
     <h6>Google Books API key</h6>
-    <p>Optional. {% if has_google_key %}A key is set.{% else %}Not set; book search uses Open Library (free).{% endif %}
-      <a href="https://console.cloud.google.com/apis/library/books.googleapis.com" target="_blank" rel="noopener">Get a key</a></p>
+    <p>Optional, free, and recommended. {% if has_google_key %}A key is set: search and scans try Google first, then Open Library.{% else %}Not set; search and scans use Open Library only, which is missing many self-published and recent books (ISBNs starting 979-8).{% endif %}</p>
+    {% if not has_google_key %}
+    <ol class="small text-muted">
+      <li>Open the <a href="https://console.cloud.google.com/apis/library/books.googleapis.com" target="_blank" rel="noopener">Books API page</a> in Google Cloud (any Google account) and click <strong>Enable</strong>.</li>
+      <li>Go to <strong>APIs &amp; Services → Credentials → Create credentials → API key</strong>.</li>
+      <li>Optional: restrict the key to the Books API. Paste it below.</li>
+    </ol>
+    {% endif %}
     <form method="post" action="{{ url_for('admin_settings') }}" class="d-flex gap-2">
       <input type="hidden" name="action" value="google_key">
       <input class="form-control" style="max-width: 380px;" type="password" name="google_key" placeholder="{{ 'Replace key (leave empty to remove)' if has_google_key else 'Paste key' }}" autocomplete="off">
