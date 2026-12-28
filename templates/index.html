@@ -54,6 +54,9 @@
       <button class="btn btn-primary" type="submit"><i class="bi bi-search"></i></button>
     </form>
     {% endif %}
+    {% if can_edit %}
+      <button class="btn btn-sm btn-outline-light ms-2" data-camera-open title="Scan with camera" aria-label="Scan with camera"><i class="bi bi-camera"></i></button>
+    {% endif %}
     {% if is_admin %}
       <a class="btn btn-sm btn-outline-light ms-2" href="{{ url_for('admin') }}" title="Admin"><i class="bi bi-gear"></i></a>
     {% endif %}
@@ -88,9 +91,14 @@
     </h2>
     {% if can_edit %}
     <div>
-      <button class="btn btn-warning me-2" data-bs-toggle="modal" data-bs-target="#scanModal">
-        <i class="bi bi-upc-scan me-1"></i>Scan
-      </button>
+      <div class="btn-group me-2">
+        <button class="btn btn-warning" data-bs-toggle="modal" data-bs-target="#scanModal">
+          <i class="bi bi-upc-scan me-1"></i>Scan
+        </button>
+        <button class="btn btn-warning" data-camera-open title="Scan with camera" aria-label="Scan with camera">
+          <i class="bi bi-camera"></i>
+        </button>
+      </div>
       <button class="btn btn-success me-2" data-bs-toggle="modal" data-bs-target="#manualModal">
         <i class="bi bi-pencil-square me-1"></i>Add Manually
       </button>
@@ -629,6 +637,7 @@
 {% if can_edit %}
 <script src="{{ url_for('static', filename='js/book.js') }}"></script>
 <script src="{{ url_for('static', filename='js/scan.js') }}"></script>
+<script src="{{ url_for('static', filename='js/camera.js') }}"></script>
 {% endif %}
 <script>
 // Wait for page to fully load

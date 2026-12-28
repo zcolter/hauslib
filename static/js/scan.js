@@ -18,7 +18,10 @@
     try { localStorage.setItem('hauslib.quickAdd', quick.checked ? '1' : '0'); } catch (e) {}
   });
 
-  modalEl.addEventListener('shown.bs.modal', () => { if (!result.querySelector('.book-form')) input.focus(); });
+  // No auto-focus on touch screens: the keyboard would cover the camera
+  modalEl.addEventListener('shown.bs.modal', () => {
+    if (matchMedia('(pointer: fine)').matches && !result.querySelector('.book-form')) input.focus();
+  });
   modalEl.addEventListener('hidden.bs.modal', async () => {
     await window.hauslib.saveDirty(result);
     if (window.hauslib.changed) location.reload();

@@ -7,10 +7,23 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
+        <div id="camWrap" class="cam-wrap mb-3 d-none">
+          <video id="camVideo" playsinline muted autoplay></video>
+          <div class="cam-guide" aria-hidden="true"></div>
+          <div class="cam-status" id="camStatus" aria-live="polite"></div>
+          <div class="cam-controls">
+            <button type="button" class="btn btn-light btn-sm d-none" id="camTorch" title="Flashlight"><i class="bi bi-lightbulb"></i></button>
+            <button type="button" class="btn btn-light btn-sm" id="camStop" title="Turn off camera"><i class="bi bi-camera-video-off"></i></button>
+          </div>
+        </div>
+        <div id="camError" class="alert alert-warning small d-none" role="alert"></div>
         <form id="scanForm" class="mb-3" autocomplete="off">
           <div class="input-group input-group-lg">
+            <button type="button" class="btn btn-primary" data-camera-open title="Scan with camera" aria-label="Scan with camera">
+              <i class="bi bi-camera"></i>
+            </button>
             <input type="text" class="form-control text-center" id="scanInput" inputmode="numeric"
-                   placeholder="Scan a barcode or type an ISBN" aria-label="ISBN">
+                   placeholder="Scan or type an ISBN" aria-label="ISBN">
           </div>
         </form>
         <div class="d-flex gap-2 align-items-center mb-3">

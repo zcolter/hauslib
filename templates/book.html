@@ -15,6 +15,7 @@
     <a class="navbar-brand fw-bold" href="{{ url_for('index') }}"><i class="bi bi-book-half me-2"></i>{{ library_name }}</a>
     {% if can_edit %}
     <div class="ms-auto d-flex gap-2">
+      <button class="btn btn-sm btn-outline-light" data-camera-open title="Scan with camera" aria-label="Scan with camera"><i class="bi bi-camera"></i></button>
       <button class="btn btn-sm btn-warning" data-bs-toggle="modal" data-bs-target="#scanModal" title="Scan">
         <i class="bi bi-upc-scan"></i><span class="d-none d-sm-inline ms-1">Scan</span>
       </button>
@@ -40,6 +41,7 @@
 {% if can_edit %}
 <script src="{{ url_for('static', filename='js/book.js') }}"></script>
 <script src="{{ url_for('static', filename='js/scan.js') }}"></script>
+<script src="{{ url_for('static', filename='js/camera.js') }}"></script>
 {% endif %}
 </body>
 </html>
