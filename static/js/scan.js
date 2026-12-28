@@ -70,8 +70,8 @@
     result.querySelector('[data-same="no"]').onclick = () => addAndShow(book, true).catch(showError);
   }
 
-  function manualForm(isbn, message) {
-    result.innerHTML = notice('warning', esc(message) + ' Type the title to look it up, or fill it in yourself.') + `
+  function manualForm(isbn) {
+    result.innerHTML = notice('warning', `No book found for ISBN ${esc(isbn)}. Type the title and tap Find, or fill it in yourself.`) + `
       <form id="scanManual" class="row g-2" autocomplete="off">
         <div class="col-12 input-group">
           <input class="form-control" name="title" placeholder="Title" required>
@@ -91,11 +91,12 @@
       if (!q) return f.title.focus();
       matches.innerHTML = '<div class="small text-muted"><span class="spinner-border spinner-border-sm me-1"></span>Searching…</div>';
       try {
-        found = ((await post('/search_api', { query: q })).results || []).slice(0, 5);
+        const junk = /\b(summary|study guide|analysis|workbook|sparknotes|cliffsnotes|review of|companion)\b/i;
+        found = ((await post('/search_api', { query: q })).results || []).filter(b => !junk.test(b.title) || junk.test(q)).slice(0, 5);
       } catch (e) { found = []; }
       matches.innerHTML = found.length ? `<div class="list-group">${found.map((b, n) => `
         <button type="button" class="list-group-item list-group-item-action d-flex gap-2 align-items-center" data-pick="${n}">
-          <img src="${esc(b.cover_url) || 'https://via.placeholder.com/40x60?text=?'}" alt="" style="width: 40px; border-radius: 4px;">
+          <img src="${esc(b.cover_url) || '/static/img/no-cover.svg'}" alt="" style="width: 40px; border-radius: 4px;">
           <span><span class="fw-semibold">${esc(b.title)}</span><br><span class="small text-muted">${esc(b.author)}</span></span>
         </button>`).join('')}</div><div class="small text-muted mt-1">Tap the right one to add it with this ISBN.</div>`
         : '<div class="small text-muted">Nothing found. Fill in the author and tap Add.</div>';
@@ -130,7 +131,7 @@
       const data = await r.json();
       if (mine !== seq) return;  // a newer scan took over
       if (!r.ok) {
-        if (r.status === 404 && !quick.checked) return manualForm(data.isbn || code, data.error);
+        if (r.status === 404 && !quick.checked) return manualForm(data.isbn || code);
         result.innerHTML = notice('warning', esc(data.error));
         return logLine('bi-question-circle', 'text-warning', data.error);
       }

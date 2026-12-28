@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-bs-theme="light">
+<html lang="en" data-bs-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,13 +12,11 @@
 
 <nav class="navbar navbar-dark sticky-top">
   <div class="container">
-    <a class="navbar-brand fw-bold" href="{{ url_for('index') }}"><i class="bi bi-book-half me-2"></i>{{ library_name }}</a>
+    <a class="navbar-brand" href="{{ url_for('index') }}"><i class="bi bi-book-half me-2 brand-icon"></i>{{ library_name }}</a>
     {% if can_edit %}
-    <div class="ms-auto d-flex gap-2">
-      <button class="btn btn-sm btn-outline-light" data-camera-open title="Scan with camera" aria-label="Scan with camera"><i class="bi bi-camera"></i></button>
-      <button class="btn btn-sm btn-warning" data-bs-toggle="modal" data-bs-target="#scanModal" title="Scan">
-        <i class="bi bi-upc-scan"></i><span class="d-none d-sm-inline ms-1">Scan</span>
-      </button>
+    <div class="btn-group">
+      <button class="btn btn-accent btn-sm" data-bs-toggle="modal" data-bs-target="#scanModal"><i class="bi bi-upc-scan"></i><span class="d-none d-sm-inline ms-1">Scan</span></button>
+      <button class="btn btn-accent btn-sm" data-camera-open title="Scan with camera" aria-label="Scan with camera"><i class="bi bi-camera"></i></button>
     </div>
     {% endif %}
   </div>

@@ -1,15 +1,18 @@
 {# Book info + edit form. Rendered on /book/<id> and inside the scan modal (compact). #}
-{% set placeholder = 'https://via.placeholder.com/400x600?text=No+Cover' %}
+{% set placeholder = url_for('static', filename='img/no-cover.svg') %}
 <div class="book-details" data-book="{{ book.id }}">
   <div class="row g-3">
     <div class="{{ 'col-3' if compact else 'col-12 col-md-4 col-lg-3' }}">
-      <img src="{{ book.cover_url or placeholder }}" alt="Cover" class="img-fluid rounded book-cover">
+      <img src="{{ book.cover_url or placeholder }}" alt="Cover" class="img-fluid rounded book-cover{{ ' book-cover-page' if not compact }}">
       {% if can_edit and not compact %}
-      <form action="{{ url_for('upload_cover', book_id=book.id) }}" method="post" enctype="multipart/form-data" class="mt-2">
-        <input type="hidden" name="return_to" value="book">
-        <input type="file" class="form-control form-control-sm mb-2" name="cover_file" accept="image/*" required aria-label="Cover image">
-        <button class="btn btn-sm btn-outline-secondary w-100" type="submit"><i class="bi bi-upload me-1"></i>Upload cover</button>
-      </form>
+      <details class="mt-2 small change-cover">
+        <summary class="text-muted">Change cover</summary>
+        <form action="{{ url_for('upload_cover', book_id=book.id) }}" method="post" enctype="multipart/form-data" class="mt-2">
+          <input type="hidden" name="return_to" value="book">
+          <input type="file" class="form-control form-control-sm mb-2" name="cover_file" accept="image/*" required aria-label="Cover image">
+          <button class="btn btn-sm btn-outline-secondary w-100" type="submit"><i class="bi bi-upload me-1"></i>Upload</button>
+        </form>
+      </details>
       {% endif %}
     </div>
     <div class="col">
