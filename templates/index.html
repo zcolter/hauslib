@@ -25,7 +25,7 @@
     <ul class="navbar-nav me-auto ms-3">
       <li class="nav-item dropdown">
         <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">
-          <i class="bi bi-collection me-1"></i>{{ active_shelf.name if active_shelf else 'Shelves' }}
+          <i class="bi bi-collection me-1"></i>{{ statuses[status_filter] if all_shelves else (active_shelf.name if active_shelf else 'Shelves') }}
         </a>
         <ul class="dropdown-menu">
           {% for s in shelves %}
@@ -40,6 +40,11 @@
                 {{ s.name }}
               </a>
             </li>
+          {% endfor %}
+          <li><hr class="dropdown-divider"></li>
+          {% for key in ('to_read', 'read') %}
+            <li><a class="dropdown-item {% if all_shelves and status_filter == key %}active{% endif %}" href="{{ url_for('index', status=key) }}">
+              <i class="bi bi-{{ 'bookmark-star' if key == 'to_read' else 'check2-circle' }} me-2"></i>{{ statuses[key] }}</a></li>
           {% endfor %}
         </ul>
       </li>
@@ -87,7 +92,7 @@
   <!-- Active shelf title -->
   <div class="d-flex align-items-center justify-content-between mb-4">
     <h2 class="section-title m-0">
-      <i class="bi bi-collection-fill me-2 shelf-icon"></i>{{ active_shelf.name if active_shelf else 'Your Library' }}
+      <i class="bi bi-collection-fill me-2 shelf-icon"></i>{{ statuses[status_filter] if all_shelves else (active_shelf.name if active_shelf else 'Your Library') }}
     </h2>
     {% if can_edit %}
     <div>
@@ -137,7 +142,7 @@
     <small class="text-muted ms-1 mt-1 d-block" id="searchResultCount" style="display: none;"></small>
   </div>
 
-  {% set f = dict(shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag_filter, via=via_filter, status=status_filter) %}
+  {% set f = dict(shelf='' if all_shelves else (active_shelf.id if active_shelf else ''), sort=sort_by, tag=tag_filter, via=via_filter, status=status_filter) %}
   <!-- Sort controls -->
   <div class="mb-3">
     <div class="btn-group" role="group" aria-label="Sort options">
@@ -150,22 +155,17 @@
     </div>
   </div>
 
-  <!-- Reading status filter -->
-  {% if status_counts.get('to_read') or status_counts.get('read') or status_filter %}
-  <div class="mb-3">
-    <div class="d-flex align-items-center flex-wrap gap-2">
-      <span class="text-muted small me-2"><i class="bi bi-book me-1"></i>Reading:</span>
-      <a href="{{ url_for('index', **dict(f, status='', sort='recent' if sort_by == 'finished' else sort_by)) }}"
-         class="btn btn-sm {{ 'btn-primary' if not status_filter else 'btn-outline-secondary' }}">All</a>
-      {% for key in ('to_read', 'read') %}
-        <a href="{{ url_for('index', **dict(f, status=key)) }}"
-           class="btn btn-sm {{ 'btn-primary' if status_filter == key else 'btn-outline-secondary' }}">
-          <i class="bi bi-{{ 'bookmark-star' if key == 'to_read' else 'check2-circle' }} me-1"></i>{{ statuses[key] }} <span class="opacity-75">{{ status_counts.get(key, 0) }}</span>
-        </a>
-      {% endfor %}
-    </div>
-  </div>
-  {% endif %}
+  <!-- Lists: shelves + reading status in one place -->
+  <ul class="nav nav-pills list-tabs mb-3 flex-nowrap overflow-auto">
+    {% for s in shelves %}
+      <li class="nav-item"><a class="nav-link text-nowrap {% if not all_shelves and active_shelf and s.id == active_shelf.id %}active{% endif %}"
+         href="{{ url_for('index', shelf=s.id) }}"><i class="bi bi-{{ 'heart' if s.name == 'Wishlist' else 'collection' }} me-1"></i>{{ s.name }} <span class="opacity-75">{{ shelf_counts.get(s.id, 0) }}</span></a></li>
+    {% endfor %}
+    {% for key in ('to_read', 'read') %}
+      <li class="nav-item"><a class="nav-link text-nowrap {% if all_shelves and status_filter == key %}active{% endif %}"
+         href="{{ url_for('index', status=key) }}"><i class="bi bi-{{ 'bookmark-star' if key == 'to_read' else 'check2-circle' }} me-1"></i>{{ statuses[key] }} <span class="opacity-75">{{ status_counts.get(key, 0) }}</span></a></li>
+    {% endfor %}
+  </ul>
 
   <!-- Added-via filter -->
   {% if via_counts and via_counts|length > 1 or via_filter %}
@@ -214,7 +214,7 @@
     {% for b in books %}
       <div class="col-6 col-sm-4 col-md-3 col-lg-2">
         <div class="card h-100">
-          {% if can_edit %}
+          {% if can_edit and not all_shelves %}
           <form action="{{ url_for('delete_from_shelf', book_id=b.id) }}" method="post">
             <input type="hidden" name="shelf_id" value="{{ active_shelf.id if active_shelf else '' }}">
             <button class="remove-btn" type="submit" title="Remove from shelf">

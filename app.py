@@ -607,7 +607,9 @@ def index():
     else:  # recent
         order_clause = "ORDER BY b.id DESC"
 
-    where, params = ["si.shelf_id = ?"], [shelf_id]
+    # To Read / Read are lists across every shelf, unless a shelf is picked too
+    all_shelves = bool(status_filter) and not request.args.get("shelf", type=int)
+    where, params = (["1"], []) if all_shelves else (["si.shelf_id = ?"], [shelf_id])
     if tag_filter:
         where.append("EXISTS (SELECT 1 FROM book_tags bt WHERE bt.book_id = b.id AND bt.tag_name = ?)")
         params.append(tag_filter)
@@ -617,9 +619,10 @@ def index():
     if status_filter:
         where.append("COALESCE(b.status, 'unread') = ?")
         params.append(status_filter)
+    join = "" if all_shelves else "JOIN shelf_items si ON si.book_id = b.id"
     cur.execute(f"""
         SELECT b.* FROM books b
-        JOIN shelf_items si ON si.book_id = b.id
+        {join}
         WHERE {" AND ".join(where)}
         {order_clause}
     """, params)
@@ -643,11 +646,8 @@ def index():
     """, (shelf_id,))
     via_counts = cur.fetchall()
 
-    status_counts = dict(cur.execute("""
-        SELECT COALESCE(b.status, 'unread'), COUNT(*) FROM books b
-        JOIN shelf_items si ON si.book_id = b.id
-        WHERE si.shelf_id = ? GROUP BY 1
-    """, (shelf_id,)).fetchall())
+    status_counts = dict(cur.execute("SELECT COALESCE(status, 'unread'), COUNT(*) FROM books GROUP BY 1").fetchall())
+    shelf_counts = dict(cur.execute("SELECT shelf_id, COUNT(*) FROM shelf_items GROUP BY shelf_id").fetchall())
     
     # Get ALL unique tags in the library for tag selection
     cur.execute("""
@@ -669,7 +669,7 @@ def index():
     conn.close()
 
     shelves = get_shelves()
-    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, via_filter=via_filter, via_counts=via_counts, status_filter=status_filter, status_counts=status_counts, statuses=STATUSES, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags, today=date.today().isoformat())
+    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, via_filter=via_filter, via_counts=via_counts, status_filter=status_filter, status_counts=status_counts, shelf_counts=shelf_counts, all_shelves=all_shelves, statuses=STATUSES, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags, today=date.today().isoformat())
 
 @app.route("/search", methods=["POST"])
 def search():

@@ -652,3 +652,6 @@ body {
   from { transform: translateY(12px); opacity: 0; }
   to { transform: none; opacity: 1; }
 }
+
+.list-tabs .nav-link { color: var(--text-secondary); border: 1px solid var(--border); margin-right: 0.5rem; }
+.list-tabs .nav-link.active { background: var(--primary); border-color: var(--primary); color: #fff; }
