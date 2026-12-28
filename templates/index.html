@@ -725,7 +725,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     async function addBook(book) {
       const fd = new FormData();
-      for (const k of ['isbn', 'title', 'author', 'genre', 'cover_url']) fd.append(k, book[k] || '');
+      for (const k of ['isbn', 'title', 'author', 'genre', 'cover_url', 'force_new']) fd.append(k, book[k] || '');
       fd.append('shelf_id', scanShelf.value);
       fd.append('added_via', 'scan');
       const r = await fetch('{{ url_for("api_add") }}', { method: 'POST', body: fd });
@@ -756,6 +756,29 @@ document.addEventListener('DOMContentLoaded', function() {
       document.getElementById('scanAddBtn').addEventListener('click', addPending);
     }
 
+    function linkIsbn(id, isbn) {
+      const fd = new FormData();
+      fd.append('isbn', isbn || '');
+      return fetch(`/api/book/${id}/isbn`, { method: 'POST', body: fd });
+    }
+
+    function askSame(book, owned) {
+      scanResult.innerHTML = `
+        <div class="alert alert-info small">
+          Is this the same book as <strong>${esc(owned.title)}</strong> by ${esc(owned.author)}?
+          <div class="text-muted">Scanned: ${esc(book.title)} · ${esc(book.author)}</div>
+          <div class="mt-2 d-flex gap-2">
+            <button class="btn btn-sm btn-primary" id="sameYes">Yes, same book</button>
+            <button class="btn btn-sm btn-outline-secondary" id="sameNo">No, it's a different book</button>
+          </div>
+        </div>`;
+      document.getElementById('sameYes').onclick = async () => {
+        await linkIsbn(owned.id, book.isbn);
+        showBook({ ...owned, isbn: book.isbn }, owned.shelves);
+      };
+      document.getElementById('sameNo').onclick = () => showBook({ ...book, force_new: '1' }, '');
+    }
+
     async function addPending() {
       if (!pending) return;
       const book = pending;
@@ -774,11 +797,15 @@ document.addEventListener('DOMContentLoaded', function() {
           scanResult.innerHTML = `<div class="alert alert-warning py-2 small mb-0">${esc(data.error)}</div>`;
           return;
         }
-        if (scanQuick.checked) {
+        if (data.match === 'title') linkIsbn(data.owned.id, data.book.isbn);
+        if (data.match === 'maybe') {
+          askSame(data.book, data.owned);
+        } else if (scanQuick.checked) {
           scanResult.innerHTML = '';
-          await addBook(data.book);
+          if (data.owned) logLine('bi-info-circle', 'text-warning', `${data.owned.title} is already on ${data.owned.shelves}`);
+          else await addBook(data.book);
         } else {
-          showBook(data.book, data.shelves);
+          showBook(data.owned || data.book, data.owned ? data.owned.shelves : '');
         }
       } catch (e) {
         scanResult.innerHTML = `<div class="alert alert-danger py-2 small mb-0">Lookup failed. Check the connection and try again.</div>`;

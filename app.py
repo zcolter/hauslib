@@ -105,7 +105,7 @@ def require_login():
         return None
     if public_view() and request.method == "GET" and request.endpoint in VIEW_ONLY_ENDPOINTS:
         return None
-    if request.endpoint in ("lookup_isbn_route", "api_add", "search_api"):
+    if request.endpoint in ("lookup_isbn_route", "search_api") or (request.endpoint or "").startswith("api_"):
         return jsonify({"error": "Log in to add books."}), 401
     return redirect(url_for("login", next=request.full_path if request.method == "GET" else None))
 
@@ -392,6 +392,53 @@ def author_surname(author: str) -> str:
     parts = author.split()
     return parts[-1] if parts else ""
 
+GENERIC_SUBTITLE = re.compile(r"^(a |an )?([a-z ]+ )?(novel|novella|memoir|thriller|mystery|romance|story|stories|poems|essays)$")
+
+def _fold(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower())
+
+def _title_parts(title: str) -> tuple[str, str, str]:
+    t = title_variants(title)[0]
+    head, _, tail = t.partition(":")
+    return normalize_title(t), normalize_title(head) if tail else "", normalize_title(tail)
+
+def title_match_strength(a: str, b: str) -> int:
+    # 2 = same book, 1 = one title is the other's half (could be a different book in a series)
+    pa, pb = _title_parts(a), _title_parts(b)
+    if pa[0] and pa[0] == pb[0]:
+        return 2
+    for x, y in ((pa, pb), (pb, pa)):
+        if y[1] and x[0] in (y[1], y[2]):
+            leftover = y[2] if x[0] == y[1] else y[1]
+            return 2 if GENERIC_SUBTITLE.match(leftover) else 1
+    return 0
+
+def same_author(a: str, b: str) -> bool:
+    sa, sb = _fold(author_surname(a)), _fold(author_surname(b))
+    if not sa or not sb or "unknown" in (sa, sb):
+        return False
+    return sa in _fold(b) or sb in _fold(a)
+
+def find_owned_book(conn, title: str, author: str) -> tuple[sqlite3.Row | None, bool]:
+    """Best owned match for a title/author: (row, sure). sure=False means ask the user."""
+    maybe = None
+    for row in conn.execute("SELECT * FROM books ORDER BY id"):
+        strength = title_match_strength(title, row["title"])
+        if not strength:
+            continue
+        author_ok = same_author(author, row["author"])
+        if strength == 2 and author_ok:
+            return row, True
+        if maybe is None and (strength == 2 or author_ok):
+            maybe = row
+    return maybe, False
+
+def backfill_isbn(conn, book_id: int, isbn: str | None) -> bool:
+    if not isbn or conn.execute("SELECT 1 FROM books WHERE isbn = ?", (isbn,)).fetchone():
+        return False
+    cur = conn.execute("UPDATE books SET isbn = ? WHERE id = ? AND (isbn IS NULL OR isbn = '')", (isbn, book_id))
+    return cur.rowcount > 0
+
 def find_book_match(title: str, author: str) -> dict | None:
     # Exact title match only, so a wrong cover is never used
     surname = author_surname(author)
@@ -473,7 +520,8 @@ def lookup_isbn(isbn: str) -> dict | None:
         "cover_url": (book.get("cover") or {}).get("large", ""),
     }
 
-def add_book_to_shelf(shelf_id, isbn, title, author, genre, cover_url, edition="US", added_via="search", release_date=None):
+def add_book_to_shelf(shelf_id, isbn, title, author, genre, cover_url, edition="US", added_via="search",
+                      release_date=None, force_new=False):
     conn = get_db()
     cur = conn.cursor()
     book_id = None
@@ -482,15 +530,16 @@ def add_book_to_shelf(shelf_id, isbn, title, author, genre, cover_url, edition="
         row = cur.fetchone()
         if row:
             book_id = row[0]
+            # Only fill gaps, so edits and uploaded covers survive a re-scan
             cur.execute(
-                "UPDATE books SET title=?, author=?, genre=?, cover_url=?, edition=? WHERE id=?",
-                (title, author, genre, cover_url or "", edition, book_id),
+                "UPDATE books SET genre = COALESCE(NULLIF(genre, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?) "
+                "WHERE id = ?", (genre, cover_url or "", book_id),
             )
     if book_id is None:
-        cur.execute("SELECT id FROM books WHERE title = ? AND author = ?", (title, author))
-        row = cur.fetchone()
-        if row:
-            book_id = row[0]
+        row, sure = (None, False) if force_new else find_owned_book(conn, title, author)
+        if row and sure:
+            book_id = row["id"]
+            backfill_isbn(conn, book_id, isbn)
         else:
             cur.execute(
                 "INSERT INTO books (title, author, genre, status, added_date, added_via, cover_url, isbn, edition, release_date) "
@@ -780,11 +829,9 @@ def import_csv():
                 skipped_count += 1
                 continue
             
-            # Check if book already exists
-            cur.execute("SELECT id FROM books WHERE title = ? AND author = ?", (title, author))
-            existing = cur.fetchone()
-            
-            if existing:
+            existing, sure = find_owned_book(conn, title, author)
+
+            if existing and sure:
                 book_id = existing[0]
             else:
                 # Insert new book
@@ -1150,25 +1197,41 @@ def lookup_isbn_route():
 
     candidates = {isbn, isbn10_to_13(isbn) if len(isbn) == 10 else isbn}
     conn = get_db()
-    cur = conn.cursor()
     placeholders = ",".join("?" * len(candidates))
-    cur.execute(f"""
-        SELECT b.*, GROUP_CONCAT(s.name, ', ') AS shelf_names FROM books b
-        LEFT JOIN shelf_items si ON si.book_id = b.id
-        LEFT JOIN shelves s ON s.id = si.shelf_id
-        WHERE b.isbn IN ({placeholders})
-        GROUP BY b.id
-    """, tuple(candidates))
-    row = cur.fetchone()
-    conn.close()
+    row = conn.execute(f"SELECT * FROM books WHERE isbn IN ({placeholders})", tuple(candidates)).fetchone()
     if row:
-        book = {k: row[k] for k in ("isbn", "title", "author", "genre", "cover_url")}
-        return jsonify({"book": book, "shelves": row["shelf_names"] or ""})
+        owned = owned_summary(conn, row)
+        conn.close()
+        return jsonify({"book": owned, "owned": owned, "match": "isbn"})
+    conn.close()
 
     book = lookup_isbn(isbn)
     if not book:
-        return jsonify({"error": f"No book found for ISBN {isbn}. Try searching by title instead."}), 404
-    return jsonify({"book": book, "shelves": ""})
+        return jsonify({"error": f"No book found for ISBN {isbn}. Try searching by title instead.",
+                        "isbn": isbn10_to_13(isbn) if len(isbn) == 10 else isbn}), 404
+    conn = get_db()
+    row, sure = find_owned_book(conn, book["title"], book["author"])
+    owned = owned_summary(conn, row) if row else None
+    conn.close()
+    return jsonify({"book": book, "owned": owned, "match": ("title" if sure else "maybe") if row else None})
+
+def owned_summary(conn, row) -> dict:
+    shelves = [r[0] for r in conn.execute(
+        "SELECT s.name FROM shelf_items si JOIN shelves s ON s.id = si.shelf_id WHERE si.book_id = ? ORDER BY s.name",
+        (row["id"],))]
+    return {"id": row["id"], "isbn": row["isbn"] or "", "title": row["title"], "author": row["author"],
+            "genre": row["genre"], "cover_url": row["cover_url"] or "", "shelves": ", ".join(shelves)}
+
+@app.route("/api/book/<int:book_id>/isbn", methods=["POST"])
+def api_book_isbn(book_id: int):
+    isbn = normalize_isbn(request.form.get("isbn", ""))
+    if isbn and len(isbn) == 10:
+        isbn = isbn10_to_13(isbn)
+    conn = get_db()
+    saved = backfill_isbn(conn, book_id, isbn)
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True, "saved": saved})
 
 @app.route("/api/add", methods=["POST"])
 def api_add():
@@ -1178,13 +1241,14 @@ def api_add():
     author = request.form.get("author")
     if not (title and author):
         return jsonify({"error": "Missing book data."}), 400
-    _, already = add_book_to_shelf(
+    book_id, already = add_book_to_shelf(
         shelf_id, isbn, title, author,
         request.form.get("genre"), request.form.get("cover_url") or "",
         request.form.get("edition", "US"),
         added_via=request.form.get("added_via", "scan"),
+        force_new=request.form.get("force_new") == "1",
     )
-    return jsonify({"ok": True, "already": already, "title": title})
+    return jsonify({"ok": True, "already": already, "title": title, "id": book_id})
 
 def admin_cli(argv: list[str]) -> int:
     import getpass
