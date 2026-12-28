@@ -27,10 +27,11 @@ app.config.update(
 )
 
 TAG_COLORS = {"blue", "green", "red", "yellow", "purple", "pink", "orange", "gray"}
+STATUSES = {"unread": "Unread", "to_read": "To Read", "read": "Read"}
 
 # ---- Access control: optional member (edit) + admin passwords ----
 PUBLIC_ENDPOINTS = {"login", "logout", "static"}
-VIEW_ONLY_ENDPOINTS = {"index"}
+VIEW_ONLY_ENDPOINTS = {"index", "book_page"}
 PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-Ip", "Cf-Connecting-Ip", "Tailscale-User-Login")
 
 def app_password_hash() -> str:
@@ -105,8 +106,8 @@ def require_login():
         return None
     if public_view() and request.method == "GET" and request.endpoint in VIEW_ONLY_ENDPOINTS:
         return None
-    if request.endpoint in ("lookup_isbn_route", "api_add", "search_api"):
-        return jsonify({"error": "Log in to add books."}), 401
+    if request.endpoint in ("lookup_isbn_route", "search_api") or (request.endpoint or "").startswith("api_"):
+        return jsonify({"error": "Log in to make changes."}), 401
     return redirect(url_for("login", next=request.full_path if request.method == "GET" else None))
 
 @app.context_processor
@@ -248,6 +249,8 @@ def ensure_schema():
         cur.execute("UPDATE books SET added_via = 'import' WHERE added_date IS NOT NULL")
     if "release_date" not in book_cols:
         cur.execute("ALTER TABLE books ADD COLUMN release_date TEXT")
+    if "finished_date" not in book_cols:
+        cur.execute("ALTER TABLE books ADD COLUMN finished_date TEXT")
 
     # Ensure defaults
     cur.execute("INSERT OR IGNORE INTO shelves(name) VALUES ('Library')")
@@ -392,6 +395,53 @@ def author_surname(author: str) -> str:
     parts = author.split()
     return parts[-1] if parts else ""
 
+GENERIC_SUBTITLE = re.compile(r"^(a |an )?([a-z ]+ )?(novel|novella|memoir|thriller|mystery|romance|story|stories|poems|essays)$")
+
+def _fold(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower())
+
+def _title_parts(title: str) -> tuple[str, str, str]:
+    t = title_variants(title)[0]
+    head, _, tail = t.partition(":")
+    return normalize_title(t), normalize_title(head) if tail else "", normalize_title(tail)
+
+def title_match_strength(a: str, b: str) -> int:
+    # 2 = same book, 1 = one title is the other's half (could be a different book in a series)
+    pa, pb = _title_parts(a), _title_parts(b)
+    if pa[0] and pa[0] == pb[0]:
+        return 2
+    for x, y in ((pa, pb), (pb, pa)):
+        if y[1] and x[0] in (y[1], y[2]):
+            leftover = y[2] if x[0] == y[1] else y[1]
+            return 2 if GENERIC_SUBTITLE.match(leftover) else 1
+    return 0
+
+def same_author(a: str, b: str) -> bool:
+    sa, sb = _fold(author_surname(a)), _fold(author_surname(b))
+    if not sa or not sb or "unknown" in (sa, sb):
+        return False
+    return sa in _fold(b) or sb in _fold(a)
+
+def find_owned_book(conn, title: str, author: str) -> tuple[sqlite3.Row | None, bool]:
+    """Best owned match for a title/author: (row, sure). sure=False means ask the user."""
+    maybe = None
+    for row in conn.execute("SELECT * FROM books ORDER BY id"):
+        strength = title_match_strength(title, row["title"])
+        if not strength:
+            continue
+        author_ok = same_author(author, row["author"])
+        if strength == 2 and author_ok:
+            return row, True
+        if maybe is None and (strength == 2 or author_ok):
+            maybe = row
+    return maybe, False
+
+def backfill_isbn(conn, book_id: int, isbn: str | None) -> bool:
+    if not isbn or conn.execute("SELECT 1 FROM books WHERE isbn = ?", (isbn,)).fetchone():
+        return False
+    cur = conn.execute("UPDATE books SET isbn = ? WHERE id = ? AND (isbn IS NULL OR isbn = '')", (isbn, book_id))
+    return cur.rowcount > 0
+
 def find_book_match(title: str, author: str) -> dict | None:
     # Exact title match only, so a wrong cover is never used
     surname = author_surname(author)
@@ -473,7 +523,8 @@ def lookup_isbn(isbn: str) -> dict | None:
         "cover_url": (book.get("cover") or {}).get("large", ""),
     }
 
-def add_book_to_shelf(shelf_id, isbn, title, author, genre, cover_url, edition="US", added_via="search", release_date=None):
+def add_book_to_shelf(shelf_id, isbn, title, author, genre, cover_url, edition="US", added_via="search",
+                      release_date=None, force_new=False):
     conn = get_db()
     cur = conn.cursor()
     book_id = None
@@ -482,15 +533,16 @@ def add_book_to_shelf(shelf_id, isbn, title, author, genre, cover_url, edition="
         row = cur.fetchone()
         if row:
             book_id = row[0]
+            # Only fill gaps, so edits and uploaded covers survive a re-scan
             cur.execute(
-                "UPDATE books SET title=?, author=?, genre=?, cover_url=?, edition=? WHERE id=?",
-                (title, author, genre, cover_url or "", edition, book_id),
+                "UPDATE books SET genre = COALESCE(NULLIF(genre, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?) "
+                "WHERE id = ?", (genre, cover_url or "", book_id),
             )
     if book_id is None:
-        cur.execute("SELECT id FROM books WHERE title = ? AND author = ?", (title, author))
-        row = cur.fetchone()
-        if row:
-            book_id = row[0]
+        row, sure = (None, False) if force_new else find_owned_book(conn, title, author)
+        if row and sure:
+            book_id = row["id"]
+            backfill_isbn(conn, book_id, isbn)
         else:
             cur.execute(
                 "INSERT INTO books (title, author, genre, status, added_date, added_via, cover_url, isbn, edition, release_date) "
@@ -528,6 +580,9 @@ def index():
     sort_by = request.args.get("sort", "recent")  # recent, title, author
     tag_filter = request.args.get("tag", "").strip()
     via_filter = request.args.get("via", "").strip()
+    status_filter = request.args.get("status", "").strip()
+    if status_filter not in STATUSES:
+        status_filter = ""
 
     conn = get_db()
     cur = conn.cursor()
@@ -544,22 +599,30 @@ def index():
         order_clause = "ORDER BY b.title ASC"
     elif sort_by == "added":
         order_clause = "ORDER BY b.added_date IS NULL, b.added_date DESC, b.id DESC"
+    elif sort_by == "finished":
+        order_clause = "ORDER BY b.finished_date IS NULL, b.finished_date DESC, b.id DESC"
     elif sort_by == "author":
         # Extract last name for sorting (last word in author field)
         order_clause = "ORDER BY SUBSTR(b.author, INSTR(b.author, ' ') + 1) ASC, b.author ASC"
     else:  # recent
         order_clause = "ORDER BY b.id DESC"
 
-    where, params = ["si.shelf_id = ?"], [shelf_id]
+    # To Read / Read are lists across every shelf, unless a shelf is picked too
+    all_shelves = bool(status_filter) and not request.args.get("shelf", type=int)
+    where, params = (["1"], []) if all_shelves else (["si.shelf_id = ?"], [shelf_id])
     if tag_filter:
         where.append("EXISTS (SELECT 1 FROM book_tags bt WHERE bt.book_id = b.id AND bt.tag_name = ?)")
         params.append(tag_filter)
     if via_filter:
         where.append("COALESCE(b.added_via, 'unknown') = ?")
         params.append(via_filter)
+    if status_filter:
+        where.append("COALESCE(b.status, 'unread') = ?")
+        params.append(status_filter)
+    join = "" if all_shelves else "JOIN shelf_items si ON si.book_id = b.id"
     cur.execute(f"""
         SELECT b.* FROM books b
-        JOIN shelf_items si ON si.book_id = b.id
+        {join}
         WHERE {" AND ".join(where)}
         {order_clause}
     """, params)
@@ -582,6 +645,9 @@ def index():
         GROUP BY via ORDER BY via
     """, (shelf_id,))
     via_counts = cur.fetchall()
+
+    status_counts = dict(cur.execute("SELECT COALESCE(status, 'unread'), COUNT(*) FROM books GROUP BY 1").fetchall())
+    shelf_counts = dict(cur.execute("SELECT shelf_id, COUNT(*) FROM shelf_items GROUP BY shelf_id").fetchall())
     
     # Get ALL unique tags in the library for tag selection
     cur.execute("""
@@ -603,7 +669,7 @@ def index():
     conn.close()
 
     shelves = get_shelves()
-    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, via_filter=via_filter, via_counts=via_counts, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags, today=date.today().isoformat())
+    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, via_filter=via_filter, via_counts=via_counts, status_filter=status_filter, status_counts=status_counts, shelf_counts=shelf_counts, all_shelves=all_shelves, statuses=STATUSES, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags, today=date.today().isoformat())
 
 @app.route("/search", methods=["POST"])
 def search():
@@ -780,11 +846,9 @@ def import_csv():
                 skipped_count += 1
                 continue
             
-            # Check if book already exists
-            cur.execute("SELECT id FROM books WHERE title = ? AND author = ?", (title, author))
-            existing = cur.fetchone()
-            
-            if existing:
+            existing, sure = find_owned_book(conn, title, author)
+
+            if existing and sure:
                 book_id = existing[0]
             else:
                 # Insert new book
@@ -971,18 +1035,19 @@ def fetch_covers():
 def upload_cover(book_id: int):
     """Upload a custom cover image for a book"""
     shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    back = f"/book/{book_id}" if request.form.get("return_to") == "book" else url_for("index", shelf=shelf_id)
     
     # Check if file was uploaded
     if 'cover_file' not in request.files:
         flash("No file uploaded.", "danger")
-        return redirect(url_for("index", shelf=shelf_id))
+        return redirect(back)
     
     file = request.files['cover_file']
     
     # Check if file was selected
     if file.filename == '':
         flash("No file selected.", "danger")
-        return redirect(url_for("index", shelf=shelf_id))
+        return redirect(back)
     
     # Validate file type
     if file and allowed_file(file.filename):
@@ -1006,7 +1071,7 @@ def upload_cover(book_id: int):
     else:
         flash("Invalid file type. Please upload an image (PNG, JPG, JPEG, GIF, or WebP).", "danger")
     
-    return redirect(url_for("index", shelf=shelf_id))
+    return redirect(back)
 
 @app.route("/switch_edition/<int:book_id>", methods=["POST"])
 def switch_edition(book_id: int):
@@ -1150,25 +1215,198 @@ def lookup_isbn_route():
 
     candidates = {isbn, isbn10_to_13(isbn) if len(isbn) == 10 else isbn}
     conn = get_db()
-    cur = conn.cursor()
     placeholders = ",".join("?" * len(candidates))
-    cur.execute(f"""
-        SELECT b.*, GROUP_CONCAT(s.name, ', ') AS shelf_names FROM books b
-        LEFT JOIN shelf_items si ON si.book_id = b.id
-        LEFT JOIN shelves s ON s.id = si.shelf_id
-        WHERE b.isbn IN ({placeholders})
-        GROUP BY b.id
-    """, tuple(candidates))
-    row = cur.fetchone()
-    conn.close()
+    row = conn.execute(f"SELECT * FROM books WHERE isbn IN ({placeholders})", tuple(candidates)).fetchone()
     if row:
-        book = {k: row[k] for k in ("isbn", "title", "author", "genre", "cover_url")}
-        return jsonify({"book": book, "shelves": row["shelf_names"] or ""})
+        owned = owned_summary(conn, row)
+        conn.close()
+        return jsonify({"book": owned, "owned": owned, "match": "isbn"})
+    conn.close()
 
     book = lookup_isbn(isbn)
     if not book:
-        return jsonify({"error": f"No book found for ISBN {isbn}. Try searching by title instead."}), 404
-    return jsonify({"book": book, "shelves": ""})
+        return jsonify({"error": f"No book found for ISBN {isbn}. Try searching by title instead.",
+                        "isbn": isbn10_to_13(isbn) if len(isbn) == 10 else isbn}), 404
+    conn = get_db()
+    row, sure = find_owned_book(conn, book["title"], book["author"])
+    owned = owned_summary(conn, row) if row else None
+    conn.close()
+    return jsonify({"book": book, "owned": owned, "match": ("title" if sure else "maybe") if row else None})
+
+def owned_summary(conn, row) -> dict:
+    shelves = [r[0] for r in conn.execute(
+        "SELECT s.name FROM shelf_items si JOIN shelves s ON s.id = si.shelf_id WHERE si.book_id = ? ORDER BY s.name",
+        (row["id"],))]
+    return {"id": row["id"], "isbn": row["isbn"] or "", "title": row["title"], "author": row["author"],
+            "genre": row["genre"], "cover_url": row["cover_url"] or "", "shelves": ", ".join(shelves)}
+
+EDITIONS = ("US", "GB", "CA", "AU")
+
+def valid_date(value: str | None) -> str | None:
+    try:
+        return datetime.strptime((value or "").strip(), "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        return None
+
+def book_context(conn, book_id: int) -> dict | None:
+    book = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+    if not book:
+        return None
+    return {
+        "book": book,
+        "tags": conn.execute("SELECT tag_name, color FROM book_tags WHERE book_id = ? ORDER BY tag_name", (book_id,)).fetchall(),
+        "book_shelves": {r[0] for r in conn.execute("SELECT shelf_id FROM shelf_items WHERE book_id = ?", (book_id,))},
+        "library_tags": conn.execute("SELECT tag_name, MIN(color) FROM book_tags GROUP BY tag_name ORDER BY tag_name").fetchall(),
+        "shelves": conn.execute("SELECT * FROM shelves ORDER BY name").fetchall(),
+        "statuses": STATUSES,
+        "editions": EDITIONS,
+        "today": date.today().isoformat(),
+    }
+
+@app.route("/book/<int:book_id>", methods=["GET"])
+def book_page(book_id: int):
+    conn = get_db()
+    ctx = book_context(conn, book_id)
+    conn.close()
+    if not ctx:
+        flash("Book not found.", "warning")
+        return redirect(url_for("index"))
+    return render_template("book.html", **ctx, active_shelf=None)
+
+@app.route("/api/book/<int:book_id>/panel", methods=["GET"])
+def api_book_panel(book_id: int):
+    conn = get_db()
+    ctx = book_context(conn, book_id)
+    conn.close()
+    if not ctx:
+        return jsonify({"error": "Book not found."}), 404
+    return render_template("_book_details.html", **ctx, compact=True,
+                           just_added=request.args.get("added", type=int))
+
+@app.route("/book/<int:book_id>", methods=["POST"])
+def api_book_save(book_id: int):
+    f = request.form
+    title, author = f.get("title", "").strip(), f.get("author", "").strip()
+    if not (title and author):
+        return jsonify({"error": "Title and author are required."}), 400
+    status = f.get("status", "unread")
+    if status not in STATUSES:
+        status = "unread"
+    isbn = normalize_isbn(f.get("isbn", ""))
+    if isbn and len(isbn) == 10:
+        isbn = isbn10_to_13(isbn)
+    fields = {
+        "title": title[:300],
+        "author": author[:300],
+        "genre": f.get("genre", "").strip()[:200] or None,
+        "isbn": isbn,
+        "edition": f.get("edition") if f.get("edition") in EDITIONS else "US",
+        "release_date": valid_date(f.get("release_date")),
+    }
+    cover_url = f.get("cover_url")
+    if cover_url is not None:
+        cover_url = cover_url.strip()
+        if cover_url.startswith(("https://", "http://", "/static/uploads/")):
+            fields["cover_url"] = cover_url
+    conn = get_db()
+    if not conn.execute("SELECT 1 FROM books WHERE id = ?", (book_id,)).fetchone():
+        conn.close()
+        return jsonify({"error": "Book not found."}), 404
+    try:
+        conn.execute(f"UPDATE books SET {', '.join(k + ' = ?' for k in fields)} WHERE id = ?",
+                     (*fields.values(), book_id))
+    except sqlite3.IntegrityError:
+        conn.close()
+        return jsonify({"error": "Another book already has that ISBN."}), 409
+    set_status(conn, book_id, status, valid_date(f.get("finished_date")))
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True, "title": title})
+
+def tags_json(conn, book_id: int) -> list[dict]:
+    return [{"name": r[0], "color": r[1]} for r in
+            conn.execute("SELECT tag_name, color FROM book_tags WHERE book_id = ? ORDER BY tag_name", (book_id,))]
+
+@app.route("/api/book/<int:book_id>/tags", methods=["POST"])
+def api_book_tags(book_id: int):
+    name = request.form.get("tag_name", "").strip()[:60]
+    if not name:
+        return jsonify({"error": "Tag name can't be empty."}), 400
+    conn = get_db()
+    if request.form.get("action") == "remove":
+        conn.execute("DELETE FROM book_tags WHERE book_id = ? AND tag_name = ?", (book_id, name))
+    else:
+        existing = conn.execute("SELECT color FROM book_tags WHERE tag_name = ? LIMIT 1", (name,)).fetchone()
+        color = request.form.get("color", "")
+        color = existing[0] if existing else (color if color in TAG_COLORS else "gray")
+        conn.execute("INSERT OR IGNORE INTO book_tags (book_id, tag_name, color) VALUES (?, ?, ?)", (book_id, name, color))
+    conn.commit()
+    tags = tags_json(conn, book_id)
+    conn.close()
+    return jsonify({"ok": True, "tags": tags})
+
+@app.route("/api/book/<int:book_id>/shelf", methods=["POST"])
+def api_book_shelf(book_id: int):
+    shelf_id = request.form.get("shelf_id", type=int)
+    conn = get_db()
+    if not conn.execute("SELECT 1 FROM books WHERE id = ?", (book_id,)).fetchone() or \
+            not conn.execute("SELECT 1 FROM shelves WHERE id = ?", (shelf_id,)).fetchone():
+        conn.close()
+        return jsonify({"error": "Not found."}), 404
+    if request.form.get("on") == "1":
+        conn.execute("INSERT OR IGNORE INTO shelf_items(shelf_id, book_id) VALUES (?, ?)", (shelf_id, book_id))
+    else:
+        conn.execute("DELETE FROM shelf_items WHERE shelf_id = ? AND book_id = ?", (shelf_id, book_id))
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True})
+
+@app.route("/api/book/<int:book_id>/remove", methods=["POST"])
+def api_book_remove(book_id: int):
+    # Undo for a scan: take it off the shelf, and drop the book if it's on no shelf at all
+    shelf_id = request.form.get("shelf_id", type=int)
+    conn = get_db()
+    conn.execute("DELETE FROM shelf_items WHERE shelf_id = ? AND book_id = ?", (shelf_id, book_id))
+    deleted = False
+    if not conn.execute("SELECT 1 FROM shelf_items WHERE book_id = ?", (book_id,)).fetchone():
+        conn.execute("DELETE FROM book_tags WHERE book_id = ?", (book_id,))
+        deleted = conn.execute("DELETE FROM books WHERE id = ?", (book_id,)).rowcount > 0
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True, "deleted": deleted})
+
+def set_status(conn, book_id: int, status: str, finished: str | None = None):
+    if status != "read":
+        finished = None
+    elif not finished:
+        row = conn.execute("SELECT finished_date FROM books WHERE id = ?", (book_id,)).fetchone()
+        finished = (row and row[0]) or date.today().isoformat()
+    conn.execute("UPDATE books SET status = ?, finished_date = ? WHERE id = ?", (status, finished, book_id))
+
+@app.route("/api/book/<int:book_id>/status", methods=["POST"])
+def api_book_status(book_id: int):
+    status = request.form.get("status", "")
+    if status not in STATUSES:
+        return jsonify({"error": "Unknown status."}), 400
+    conn = get_db()
+    set_status(conn, book_id, status)
+    conn.commit()
+    row = conn.execute("SELECT status, finished_date FROM books WHERE id = ?", (book_id,)).fetchone()
+    conn.close()
+    if not row:
+        return jsonify({"error": "Book not found."}), 404
+    return jsonify({"ok": True, "status": row[0], "finished_date": row[1]})
+
+@app.route("/api/book/<int:book_id>/isbn", methods=["POST"])
+def api_book_isbn(book_id: int):
+    isbn = normalize_isbn(request.form.get("isbn", ""))
+    if isbn and len(isbn) == 10:
+        isbn = isbn10_to_13(isbn)
+    conn = get_db()
+    saved = backfill_isbn(conn, book_id, isbn)
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True, "saved": saved})
 
 @app.route("/api/add", methods=["POST"])
 def api_add():
@@ -1178,13 +1416,14 @@ def api_add():
     author = request.form.get("author")
     if not (title and author):
         return jsonify({"error": "Missing book data."}), 400
-    _, already = add_book_to_shelf(
+    book_id, already = add_book_to_shelf(
         shelf_id, isbn, title, author,
         request.form.get("genre"), request.form.get("cover_url") or "",
         request.form.get("edition", "US"),
         added_via=request.form.get("added_via", "scan"),
+        force_new=request.form.get("force_new") == "1",
     )
-    return jsonify({"ok": True, "already": already, "title": title})
+    return jsonify({"ok": True, "already": already, "title": title, "id": book_id})
 
 def admin_cli(argv: list[str]) -> int:
     import getpass

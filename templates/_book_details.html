@@ -1,0 +1,142 @@
+{# Book info + edit form. Rendered on /book/<id> and inside the scan modal (compact). #}
+{% set placeholder = url_for('static', filename='img/no-cover.svg') %}
+<div class="book-details" data-book="{{ book.id }}">
+  <div class="row g-3">
+    <div class="{{ 'col-3' if compact else 'col-12 col-md-4 col-lg-3' }}">
+      <img src="{{ book.cover_url or placeholder }}" alt="Cover" class="img-fluid rounded book-cover{{ ' book-cover-page' if not compact }}">
+      {% if can_edit and not compact %}
+      <details class="mt-2 small change-cover">
+        <summary class="text-muted">Change cover</summary>
+        <form action="{{ url_for('upload_cover', book_id=book.id) }}" method="post" enctype="multipart/form-data" class="mt-2">
+          <input type="hidden" name="return_to" value="book">
+          <input type="file" class="form-control form-control-sm mb-2" name="cover_file" accept="image/*" required aria-label="Cover image">
+          <button class="btn btn-sm btn-outline-secondary w-100" type="submit"><i class="bi bi-upload me-1"></i>Upload</button>
+        </form>
+      </details>
+      {% endif %}
+    </div>
+    <div class="col">
+      {% if can_edit %}
+      <form class="book-form" action="{{ url_for('api_book_save', book_id=book.id) }}" method="post" autocomplete="off">
+        {% set sm = 'form-control-sm' if compact else '' %}
+        <div class="mb-2">
+          <label class="form-label small text-muted mb-0">Title</label>
+          <input class="form-control {{ sm }} fw-semibold" name="title" value="{{ book.title }}" required>
+        </div>
+        <div class="mb-2">
+          <label class="form-label small text-muted mb-0">Author</label>
+          <input class="form-control {{ sm }}" name="author" value="{{ book.author }}" required>
+        </div>
+        <div class="row g-2 mb-2">
+          <div class="col-12 col-sm-6">
+            <label class="form-label small text-muted mb-0">Genre</label>
+            <input class="form-control {{ sm }}" name="genre" value="{{ book.genre or '' }}">
+          </div>
+          <div class="col-6 col-sm-3">
+            <label class="form-label small text-muted mb-0">Status</label>
+            <select class="form-select {{ 'form-select-sm' if compact }}" name="status">
+              {% for key, label in statuses.items() %}
+                <option value="{{ key }}" {% if (book.status or 'unread') == key %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-6 col-sm-3">
+            <label class="form-label small text-muted mb-0">Finished</label>
+            <input type="date" class="form-control {{ sm }}" name="finished_date" value="{{ book.finished_date or '' }}">
+          </div>
+        </div>
+        {% if not compact %}
+        <div class="row g-2 mb-2">
+          <div class="col-12 col-sm-5">
+            <label class="form-label small text-muted mb-0">ISBN</label>
+            <input class="form-control" name="isbn" value="{{ book.isbn or '' }}" inputmode="numeric">
+          </div>
+          <div class="col-6 col-sm-3">
+            <label class="form-label small text-muted mb-0">Edition</label>
+            <select class="form-select" name="edition">
+              {% for e in editions %}<option {% if (book.edition or 'US') == e %}selected{% endif %}>{{ e }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="col-6 col-sm-4">
+            <label class="form-label small text-muted mb-0">Release date</label>
+            <input type="date" class="form-control" name="release_date" value="{{ book.release_date or '' }}">
+          </div>
+        </div>
+        <div class="mb-2">
+          <label class="form-label small text-muted mb-0">Cover image URL</label>
+          <input type="url" class="form-control" name="cover_url" value="{{ book.cover_url if book.cover_url and not book.cover_url.startswith('/static/') else '' }}" placeholder="https://…">
+        </div>
+        {% else %}
+        <input type="hidden" name="isbn" value="{{ book.isbn or '' }}">
+        <input type="hidden" name="edition" value="{{ book.edition or 'US' }}">
+        <input type="hidden" name="release_date" value="{{ book.release_date or '' }}">
+        {% endif %}
+        <div class="d-flex align-items-center gap-2 mb-3">
+          <button class="btn btn-primary {{ 'btn-sm' if compact }}" type="submit"><i class="bi bi-check-lg me-1"></i>Save</button>
+          <span class="small text-muted save-state"></span>
+        </div>
+      </form>
+
+      <div class="mb-3">
+        <div class="small text-muted mb-1">Lists</div>
+        <div class="d-flex flex-wrap gap-3">
+          {% for s in shelves %}
+          <div class="form-check form-switch m-0">
+            <input class="form-check-input" type="checkbox" role="switch" id="shelf-{{ book.id }}-{{ s.id }}{{ '-c' if compact }}"
+                   data-shelf-toggle="{{ s.id }}" {% if s.id in book_shelves %}checked{% endif %}>
+            <label class="form-check-label small" for="shelf-{{ book.id }}-{{ s.id }}{{ '-c' if compact }}">{{ s.name }}</label>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="mb-2">
+        <div class="small text-muted mb-1">Tags</div>
+        <div class="d-flex flex-wrap gap-1 mb-2 tag-list">
+          {% for name, color in tags %}
+            <span class="badge tag-{{ color }} d-inline-flex align-items-center">{{ name }}
+              <button type="button" class="btn-close btn-close-white ms-1" style="font-size: 0.5rem;" data-tag-remove="{{ name }}" aria-label="Remove tag"></button>
+            </span>
+          {% endfor %}
+        </div>
+        <div class="input-group input-group-sm tag-add" style="max-width: 360px;">
+          <input class="form-control" list="tagOptions-{{ book.id }}{{ '-c' if compact }}" placeholder="Add a tag" aria-label="Tag name" data-tag-input>
+          <datalist id="tagOptions-{{ book.id }}{{ '-c' if compact }}">
+            {% for name, color in library_tags %}<option value="{{ name }}">{% endfor %}
+          </datalist>
+          <select class="form-select" style="max-width: 6.5rem;" aria-label="Tag color" data-tag-color>
+            {% for c in ('blue', 'green', 'red', 'yellow', 'purple', 'pink', 'orange', 'gray') %}<option value="{{ c }}">{{ c|capitalize }}</option>{% endfor %}
+          </select>
+          <button class="btn btn-outline-primary" type="button" data-tag-add><i class="bi bi-plus-lg"></i></button>
+        </div>
+      </div>
+      {% else %}
+      <h3 class="h4 mb-1">{{ book.title }}</h3>
+      <div class="text-muted mb-3">{{ book.author }}</div>
+      <dl class="row small mb-3">
+        <dt class="col-4">Genre</dt><dd class="col-8">{{ book.genre or '—' }}</dd>
+        <dt class="col-4">Status</dt><dd class="col-8">{{ statuses.get(book.status or 'unread') }}{% if book.finished_date %} · {{ book.finished_date }}{% endif %}</dd>
+        {% if book.isbn %}<dt class="col-4">ISBN</dt><dd class="col-8">{{ book.isbn }}</dd>{% endif %}
+        <dt class="col-4">Lists</dt><dd class="col-8">{% for s in shelves if s.id in book_shelves %}{{ s.name }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>
+      </dl>
+      <div class="d-flex flex-wrap gap-1 mb-3">
+        {% for name, color in tags %}<span class="badge tag-{{ color }}">{{ name }}</span>{% endfor %}
+      </div>
+      {% endif %}
+
+      <div class="small text-muted">
+        <i class="bi bi-calendar-plus me-1"></i>Added {{ book.added_date or '—' }}{% if book.added_via %} · {{ book.added_via }}{% endif %}
+        {% if compact and book.isbn %} · ISBN {{ book.isbn }}{% endif %}
+        {% if book.release_date and book.release_date > today %} · <span class="text-warning">Coming {{ book.release_date }}</span>{% endif %}
+      </div>
+      {% if compact %}
+      <div class="d-flex gap-2 mt-3">
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('book_page', book_id=book.id) }}"><i class="bi bi-box-arrow-up-right me-1"></i>Open book page</a>
+        {% if just_added %}
+        <button type="button" class="btn btn-sm btn-outline-danger" data-undo-add="{{ just_added }}"><i class="bi bi-arrow-counterclockwise me-1"></i>Undo add</button>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
