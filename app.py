@@ -31,7 +31,7 @@ STATUSES = {"unread": "Unread", "to_read": "To Read", "read": "Read"}
 
 # ---- Access control: optional member (edit) + admin passwords ----
 PUBLIC_ENDPOINTS = {"login", "logout", "static"}
-VIEW_ONLY_ENDPOINTS = {"index"}
+VIEW_ONLY_ENDPOINTS = {"index", "book_page"}
 PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-Ip", "Cf-Connecting-Ip", "Tailscale-User-Login")
 
 def app_password_hash() -> str:
@@ -107,7 +107,7 @@ def require_login():
     if public_view() and request.method == "GET" and request.endpoint in VIEW_ONLY_ENDPOINTS:
         return None
     if request.endpoint in ("lookup_isbn_route", "search_api") or (request.endpoint or "").startswith("api_"):
-        return jsonify({"error": "Log in to add books."}), 401
+        return jsonify({"error": "Log in to make changes."}), 401
     return redirect(url_for("login", next=request.full_path if request.method == "GET" else None))
 
 @app.context_processor
@@ -1035,18 +1035,19 @@ def fetch_covers():
 def upload_cover(book_id: int):
     """Upload a custom cover image for a book"""
     shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
+    back = f"/book/{book_id}" if request.form.get("return_to") == "book" else url_for("index", shelf=shelf_id)
     
     # Check if file was uploaded
     if 'cover_file' not in request.files:
         flash("No file uploaded.", "danger")
-        return redirect(url_for("index", shelf=shelf_id))
+        return redirect(back)
     
     file = request.files['cover_file']
     
     # Check if file was selected
     if file.filename == '':
         flash("No file selected.", "danger")
-        return redirect(url_for("index", shelf=shelf_id))
+        return redirect(back)
     
     # Validate file type
     if file and allowed_file(file.filename):
@@ -1070,7 +1071,7 @@ def upload_cover(book_id: int):
     else:
         flash("Invalid file type. Please upload an image (PNG, JPG, JPEG, GIF, or WebP).", "danger")
     
-    return redirect(url_for("index", shelf=shelf_id))
+    return redirect(back)
 
 @app.route("/switch_edition/<int:book_id>", methods=["POST"])
 def switch_edition(book_id: int):
@@ -1238,6 +1239,141 @@ def owned_summary(conn, row) -> dict:
         (row["id"],))]
     return {"id": row["id"], "isbn": row["isbn"] or "", "title": row["title"], "author": row["author"],
             "genre": row["genre"], "cover_url": row["cover_url"] or "", "shelves": ", ".join(shelves)}
+
+EDITIONS = ("US", "GB", "CA", "AU")
+
+def valid_date(value: str | None) -> str | None:
+    try:
+        return datetime.strptime((value or "").strip(), "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        return None
+
+def book_context(conn, book_id: int) -> dict | None:
+    book = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+    if not book:
+        return None
+    return {
+        "book": book,
+        "tags": conn.execute("SELECT tag_name, color FROM book_tags WHERE book_id = ? ORDER BY tag_name", (book_id,)).fetchall(),
+        "book_shelves": {r[0] for r in conn.execute("SELECT shelf_id FROM shelf_items WHERE book_id = ?", (book_id,))},
+        "library_tags": conn.execute("SELECT tag_name, MIN(color) FROM book_tags GROUP BY tag_name ORDER BY tag_name").fetchall(),
+        "shelves": conn.execute("SELECT * FROM shelves ORDER BY name").fetchall(),
+        "statuses": STATUSES,
+        "editions": EDITIONS,
+        "today": date.today().isoformat(),
+    }
+
+@app.route("/book/<int:book_id>", methods=["GET"])
+def book_page(book_id: int):
+    conn = get_db()
+    ctx = book_context(conn, book_id)
+    conn.close()
+    if not ctx:
+        flash("Book not found.", "warning")
+        return redirect(url_for("index"))
+    return render_template("book.html", **ctx, active_shelf=None)
+
+@app.route("/api/book/<int:book_id>/panel", methods=["GET"])
+def api_book_panel(book_id: int):
+    conn = get_db()
+    ctx = book_context(conn, book_id)
+    conn.close()
+    if not ctx:
+        return jsonify({"error": "Book not found."}), 404
+    return render_template("_book_details.html", **ctx, compact=True,
+                           just_added=request.args.get("added", type=int))
+
+@app.route("/book/<int:book_id>", methods=["POST"])
+def api_book_save(book_id: int):
+    f = request.form
+    title, author = f.get("title", "").strip(), f.get("author", "").strip()
+    if not (title and author):
+        return jsonify({"error": "Title and author are required."}), 400
+    status = f.get("status", "unread")
+    if status not in STATUSES:
+        status = "unread"
+    isbn = normalize_isbn(f.get("isbn", ""))
+    if isbn and len(isbn) == 10:
+        isbn = isbn10_to_13(isbn)
+    fields = {
+        "title": title[:300],
+        "author": author[:300],
+        "genre": f.get("genre", "").strip()[:200] or None,
+        "isbn": isbn,
+        "edition": f.get("edition") if f.get("edition") in EDITIONS else "US",
+        "release_date": valid_date(f.get("release_date")),
+    }
+    cover_url = f.get("cover_url")
+    if cover_url is not None:
+        cover_url = cover_url.strip()
+        if cover_url.startswith(("https://", "http://", "/static/uploads/")):
+            fields["cover_url"] = cover_url
+    conn = get_db()
+    if not conn.execute("SELECT 1 FROM books WHERE id = ?", (book_id,)).fetchone():
+        conn.close()
+        return jsonify({"error": "Book not found."}), 404
+    try:
+        conn.execute(f"UPDATE books SET {', '.join(k + ' = ?' for k in fields)} WHERE id = ?",
+                     (*fields.values(), book_id))
+    except sqlite3.IntegrityError:
+        conn.close()
+        return jsonify({"error": "Another book already has that ISBN."}), 409
+    set_status(conn, book_id, status, valid_date(f.get("finished_date")))
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True, "title": title})
+
+def tags_json(conn, book_id: int) -> list[dict]:
+    return [{"name": r[0], "color": r[1]} for r in
+            conn.execute("SELECT tag_name, color FROM book_tags WHERE book_id = ? ORDER BY tag_name", (book_id,))]
+
+@app.route("/api/book/<int:book_id>/tags", methods=["POST"])
+def api_book_tags(book_id: int):
+    name = request.form.get("tag_name", "").strip()[:60]
+    if not name:
+        return jsonify({"error": "Tag name can't be empty."}), 400
+    conn = get_db()
+    if request.form.get("action") == "remove":
+        conn.execute("DELETE FROM book_tags WHERE book_id = ? AND tag_name = ?", (book_id, name))
+    else:
+        existing = conn.execute("SELECT color FROM book_tags WHERE tag_name = ? LIMIT 1", (name,)).fetchone()
+        color = request.form.get("color", "")
+        color = existing[0] if existing else (color if color in TAG_COLORS else "gray")
+        conn.execute("INSERT OR IGNORE INTO book_tags (book_id, tag_name, color) VALUES (?, ?, ?)", (book_id, name, color))
+    conn.commit()
+    tags = tags_json(conn, book_id)
+    conn.close()
+    return jsonify({"ok": True, "tags": tags})
+
+@app.route("/api/book/<int:book_id>/shelf", methods=["POST"])
+def api_book_shelf(book_id: int):
+    shelf_id = request.form.get("shelf_id", type=int)
+    conn = get_db()
+    if not conn.execute("SELECT 1 FROM books WHERE id = ?", (book_id,)).fetchone() or \
+            not conn.execute("SELECT 1 FROM shelves WHERE id = ?", (shelf_id,)).fetchone():
+        conn.close()
+        return jsonify({"error": "Not found."}), 404
+    if request.form.get("on") == "1":
+        conn.execute("INSERT OR IGNORE INTO shelf_items(shelf_id, book_id) VALUES (?, ?)", (shelf_id, book_id))
+    else:
+        conn.execute("DELETE FROM shelf_items WHERE shelf_id = ? AND book_id = ?", (shelf_id, book_id))
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True})
+
+@app.route("/api/book/<int:book_id>/remove", methods=["POST"])
+def api_book_remove(book_id: int):
+    # Undo for a scan: take it off the shelf, and drop the book if it's on no shelf at all
+    shelf_id = request.form.get("shelf_id", type=int)
+    conn = get_db()
+    conn.execute("DELETE FROM shelf_items WHERE shelf_id = ? AND book_id = ?", (shelf_id, book_id))
+    deleted = False
+    if not conn.execute("SELECT 1 FROM shelf_items WHERE book_id = ?", (book_id,)).fetchone():
+        conn.execute("DELETE FROM book_tags WHERE book_id = ?", (book_id,))
+        deleted = conn.execute("DELETE FROM books WHERE id = ?", (book_id,)).rowcount > 0
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True, "deleted": deleted})
 
 def set_status(conn, book_id: int, status: str, finished: str | None = None):
     if status != "read":

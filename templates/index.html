@@ -214,9 +214,9 @@
             </button>
           </form>
           {% endif %}
-          <img src="{{ b.cover_url or 'https://via.placeholder.com/400x600?text=No+Cover' }}" class="card-img-top" alt="Cover">
+          <a href="{{ url_for('book_page', book_id=b.id) }}" id="book-{{ b.id }}"><img src="{{ b.cover_url or 'https://via.placeholder.com/400x600?text=No+Cover' }}" class="card-img-top" alt="Cover"></a>
           <div class="card-body d-flex flex-column">
-            <h6 class="card-title mb-1">{{ b.title }}</h6>
+            <h6 class="card-title mb-1"><a href="{{ url_for('book_page', book_id=b.id) }}" class="text-reset text-decoration-none">{{ b.title }}</a></h6>
             <div class="text-muted small mb-2">{{ b.author }}</div>
             <div class="small mb-2">{{ b.genre or '—' }}</div>
             {% if b.release_date and b.release_date > today %}
@@ -516,41 +516,7 @@
   </div>
 </div>
 
-{% if can_edit %}
-<!-- Scan Modal (USB barcode scanners type the ISBN + Enter) -->
-<div class="modal fade" id="scanModal" tabindex="-1" aria-labelledby="scanModalLabel" aria-hidden="true">
-  <div class="modal-dialog modal-dialog-centered">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h5 class="modal-title" id="scanModalLabel"><i class="bi bi-upc-scan me-2"></i>Scan Books</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-      </div>
-      <div class="modal-body">
-        <form id="scanForm" class="mb-3" autocomplete="off">
-          <input type="text" class="form-control form-control-lg text-center" id="scanInput" inputmode="numeric"
-                 placeholder="Scan a barcode or type an ISBN" aria-label="ISBN">
-        </form>
-        <div class="d-flex gap-2 align-items-center mb-3">
-          <select class="form-select form-select-sm" id="scanShelf" aria-label="Shelf" style="max-width: 50%;">
-            {% for s in shelves %}
-              <option value="{{ s.id }}" {% if active_shelf and s.id == active_shelf.id %}selected{% endif %}>{{ s.name }}</option>
-            {% endfor %}
-          </select>
-          <div class="form-check form-switch m-0 ms-auto">
-            <input class="form-check-input" type="checkbox" role="switch" id="scanQuickAdd">
-            <label class="form-check-label small" for="scanQuickAdd">Quick add every scan</label>
-          </div>
-        </div>
-        <div id="scanResult"></div>
-        <ul class="list-unstyled small mb-0 mt-3" id="scanLog"></ul>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Done</button>
-      </div>
-    </div>
-  </div>
-</div>
-{% endif %}
+{% if can_edit %}{% include '_scan_modal.html' %}{% endif %}
 
 <!-- Rename Library Modal -->
 <div class="modal fade" id="renameModal" tabindex="-1" aria-labelledby="renameModalLabel" aria-hidden="true">
@@ -660,6 +626,10 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+{% if can_edit %}
+<script src="{{ url_for('static', filename='js/book.js') }}"></script>
+<script src="{{ url_for('static', filename='js/scan.js') }}"></script>
+{% endif %}
 <script>
 // Wait for page to fully load
 document.addEventListener('DOMContentLoaded', function() {
@@ -731,149 +701,6 @@ document.addEventListener('DOMContentLoaded', function() {
 
   // Escape API text before putting it into HTML (titles can contain quotes or <, >)
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-
-  // === BARCODE SCANNING (USB scanners act as a keyboard: fast digits, then Enter) ===
-  const scanModalEl = document.getElementById('scanModal');
-  if (scanModalEl) {
-    const scanModal = new bootstrap.Modal(scanModalEl);
-    const scanForm = document.getElementById('scanForm');
-    const scanInput = document.getElementById('scanInput');
-    const scanShelf = document.getElementById('scanShelf');
-    const scanQuick = document.getElementById('scanQuickAdd');
-    const scanResult = document.getElementById('scanResult');
-    const scanLog = document.getElementById('scanLog');
-    let addedSomething = false;
-    let pending = null;
-
-    try { scanQuick.checked = localStorage.getItem('hauslib.quickAdd') === '1'; } catch (e) {}
-    scanQuick.addEventListener('change', () => {
-      try { localStorage.setItem('hauslib.quickAdd', scanQuick.checked ? '1' : '0'); } catch (e) {}
-    });
-
-    scanModalEl.addEventListener('shown.bs.modal', () => scanInput.focus());
-    scanModalEl.addEventListener('hidden.bs.modal', () => { if (addedSomething) location.reload(); });
-
-    const logLine = (icon, cls, text) => {
-      scanLog.insertAdjacentHTML('afterbegin', `<li class="${cls}"><i class="bi ${icon} me-1"></i>${esc(text)}</li>`);
-    };
-
-    async function addBook(book) {
-      const fd = new FormData();
-      for (const k of ['isbn', 'title', 'author', 'genre', 'cover_url', 'force_new']) fd.append(k, book[k] || '');
-      fd.append('shelf_id', scanShelf.value);
-      fd.append('added_via', 'scan');
-      const r = await fetch('{{ url_for("api_add") }}', { method: 'POST', body: fd });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || 'Could not add');
-      const shelfName = scanShelf.options[scanShelf.selectedIndex].text;
-      if (data.already) {
-        logLine('bi-info-circle', 'text-warning', `${book.title} was already on ${shelfName}`);
-      } else {
-        addedSomething = true;
-        logLine('bi-check-circle', 'text-success', `${book.title} added to ${shelfName}`);
-      }
-    }
-
-    function showBook(book, shelves) {
-      pending = book;
-      scanResult.innerHTML = `
-        <div class="d-flex gap-3 align-items-start">
-          <img src="${esc(book.cover_url) || 'https://via.placeholder.com/80x120?text=?'}" alt="" style="width: 80px; border-radius: 6px;">
-          <div class="flex-grow-1">
-            <div class="fw-bold">${esc(book.title)}</div>
-            <div class="text-muted small">${esc(book.author)}</div>
-            <div class="small text-secondary mb-2">ISBN ${esc(book.isbn)}</div>
-            ${shelves ? `<div class="small text-warning mb-2"><i class="bi bi-bookmark-check me-1"></i>Already on: ${esc(shelves)}</div>` : ''}
-            <button class="btn btn-success btn-sm" id="scanAddBtn"><i class="bi bi-plus-circle me-1"></i>Add (Enter)</button>
-          </div>
-        </div>`;
-      document.getElementById('scanAddBtn').addEventListener('click', addPending);
-    }
-
-    function linkIsbn(id, isbn) {
-      const fd = new FormData();
-      fd.append('isbn', isbn || '');
-      return fetch(`/api/book/${id}/isbn`, { method: 'POST', body: fd });
-    }
-
-    function askSame(book, owned) {
-      scanResult.innerHTML = `
-        <div class="alert alert-info small">
-          Is this the same book as <strong>${esc(owned.title)}</strong> by ${esc(owned.author)}?
-          <div class="text-muted">Scanned: ${esc(book.title)} · ${esc(book.author)}</div>
-          <div class="mt-2 d-flex gap-2">
-            <button class="btn btn-sm btn-primary" id="sameYes">Yes, same book</button>
-            <button class="btn btn-sm btn-outline-secondary" id="sameNo">No, it's a different book</button>
-          </div>
-        </div>`;
-      document.getElementById('sameYes').onclick = async () => {
-        await linkIsbn(owned.id, book.isbn);
-        showBook({ ...owned, isbn: book.isbn }, owned.shelves);
-      };
-      document.getElementById('sameNo').onclick = () => showBook({ ...book, force_new: '1' }, '');
-    }
-
-    async function addPending() {
-      if (!pending) return;
-      const book = pending;
-      pending = null;
-      scanResult.innerHTML = '';
-      try { await addBook(book); } catch (e) { logLine('bi-exclamation-triangle', 'text-danger', e.message); }
-      scanInput.focus();
-    }
-
-    async function lookup(isbn) {
-      scanResult.innerHTML = `<div class="text-center py-3"><div class="spinner-border spinner-border-sm text-primary"></div> Looking up ${esc(isbn)}…</div>`;
-      try {
-        const r = await fetch('{{ url_for("lookup_isbn_route") }}?isbn=' + encodeURIComponent(isbn));
-        const data = await r.json();
-        if (!r.ok) {
-          scanResult.innerHTML = `<div class="alert alert-warning py-2 small mb-0">${esc(data.error)}</div>`;
-          return;
-        }
-        if (data.match === 'title') linkIsbn(data.owned.id, data.book.isbn);
-        if (data.match === 'maybe') {
-          askSame(data.book, data.owned);
-        } else if (scanQuick.checked) {
-          scanResult.innerHTML = '';
-          if (data.owned) logLine('bi-info-circle', 'text-warning', `${data.owned.title} is already on ${data.owned.shelves}`);
-          else await addBook(data.book);
-        } else {
-          showBook(data.owned || data.book, data.owned ? data.owned.shelves : '');
-        }
-      } catch (e) {
-        scanResult.innerHTML = `<div class="alert alert-danger py-2 small mb-0">Lookup failed. Check the connection and try again.</div>`;
-      }
-    }
-
-    scanForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const isbn = scanInput.value.trim();
-      scanInput.value = '';
-      if (isbn) lookup(isbn);
-      else addPending();  // Enter on an empty box confirms the shown book
-    });
-
-    // Scans while the modal is closed: buffer fast keystrokes typed outside any input
-    let buf = '', last = 0;
-    document.addEventListener('keydown', (e) => {
-      if (scanModalEl.classList.contains('show')) return;
-      const tag = (e.target.tagName || '').toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
-      const now = performance.now();
-      if (now - last > 80) buf = '';
-      last = now;
-      if (/^[0-9Xx]$/.test(e.key)) {
-        buf += e.key;
-      } else if (e.key === 'Enter' && /^(97[89])?\d{9}[\dXx]$/.test(buf)) {
-        e.preventDefault();
-        const isbn = buf;
-        buf = '';
-        scanModal.show();
-        lookup(isbn);
-      }
-    });
-  }
 
   // === ADD BOOK SEARCH (API search with modal popup) ===
   const searchForm = document.getElementById('searchForm');
