@@ -129,27 +129,35 @@
     <small class="text-muted ms-1 mt-1 d-block" id="searchResultCount" style="display: none;"></small>
   </div>
 
+  {% set f = dict(shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag_filter, via=via_filter, status=status_filter) %}
   <!-- Sort controls -->
   <div class="mb-3">
     <div class="btn-group" role="group" aria-label="Sort options">
-      <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='recent') }}" 
-         class="btn btn-sm {{ 'btn-primary' if sort_by == 'recent' else 'btn-outline-primary' }}">
-        <i class="bi bi-clock-history me-1"></i>Recently Added
+      {% for key, icon, label in [('recent', 'clock-history', 'Recently Added'), ('added', 'calendar-event', 'Date Added'), ('title', 'sort-alpha-down', 'Title'), ('author', 'person', 'Author')] + ([('finished', 'check2-circle', 'Date Finished')] if status_filter == 'read' else []) %}
+      <a href="{{ url_for('index', **dict(f, sort=key)) }}"
+         class="btn btn-sm {{ 'btn-primary' if sort_by == key else 'btn-outline-primary' }}">
+        <i class="bi bi-{{ icon }} me-1"></i>{{ label }}
       </a>
-      <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='added', tag=tag_filter, via=via_filter) }}" 
-         class="btn btn-sm {{ 'btn-primary' if sort_by == 'added' else 'btn-outline-primary' }}">
-        <i class="bi bi-calendar-event me-1"></i>Date Added
-      </a>
-      <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='title') }}" 
-         class="btn btn-sm {{ 'btn-primary' if sort_by == 'title' else 'btn-outline-primary' }}">
-        <i class="bi bi-sort-alpha-down me-1"></i>Title
-      </a>
-      <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort='author') }}" 
-         class="btn btn-sm {{ 'btn-primary' if sort_by == 'author' else 'btn-outline-primary' }}">
-        <i class="bi bi-person me-1"></i>Author
-      </a>
+      {% endfor %}
     </div>
   </div>
+
+  <!-- Reading status filter -->
+  {% if status_counts.get('to_read') or status_counts.get('read') or status_filter %}
+  <div class="mb-3">
+    <div class="d-flex align-items-center flex-wrap gap-2">
+      <span class="text-muted small me-2"><i class="bi bi-book me-1"></i>Reading:</span>
+      <a href="{{ url_for('index', **dict(f, status='', sort='recent' if sort_by == 'finished' else sort_by)) }}"
+         class="btn btn-sm {{ 'btn-primary' if not status_filter else 'btn-outline-secondary' }}">All</a>
+      {% for key in ('to_read', 'read') %}
+        <a href="{{ url_for('index', **dict(f, status=key)) }}"
+           class="btn btn-sm {{ 'btn-primary' if status_filter == key else 'btn-outline-secondary' }}">
+          <i class="bi bi-{{ 'bookmark-star' if key == 'to_read' else 'check2-circle' }} me-1"></i>{{ statuses[key] }} <span class="opacity-75">{{ status_counts.get(key, 0) }}</span>
+        </a>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
 
   <!-- Added-via filter -->
   {% if via_counts and via_counts|length > 1 or via_filter %}
@@ -157,12 +165,12 @@
     <div class="d-flex align-items-center flex-wrap gap-2">
       <span class="text-muted small me-2"><i class="bi bi-box-arrow-in-down me-1"></i>Added via:</span>
       {% if via_filter %}
-        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag_filter) }}" class="btn btn-sm btn-outline-secondary">
+        <a href="{{ url_for('index', **dict(f, via='')) }}" class="btn btn-sm btn-outline-secondary">
           <i class="bi bi-x-circle me-1"></i>Clear
         </a>
       {% endif %}
       {% for via, count in via_counts %}
-        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag_filter, via=via) }}"
+        <a href="{{ url_for('index', **dict(f, via=via)) }}"
            class="btn btn-sm {{ 'btn-primary' if via == via_filter else 'btn-outline-secondary' }}">
           {{ via|capitalize }} <span class="opacity-75">{{ count }}</span>
         </a>
@@ -177,13 +185,13 @@
     <div class="d-flex align-items-center flex-wrap gap-2">
       <span class="text-muted small me-2"><i class="bi bi-tags me-1"></i>Filter by tag:</span>
       {% if tag_filter %}
-        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by) }}" 
+        <a href="{{ url_for('index', **dict(f, tag='')) }}"
            class="btn btn-sm btn-outline-secondary">
           <i class="bi bi-x-circle me-1"></i>Clear
         </a>
       {% endif %}
       {% for tag in all_tags %}
-        <a href="{{ url_for('index', shelf=active_shelf.id if active_shelf else '', sort=sort_by, tag=tag, via=via_filter) }}" 
+        <a href="{{ url_for('index', **dict(f, tag=tag)) }}" 
            class="btn btn-sm {{ 'btn-primary' if tag == tag_filter else 'btn-outline-secondary' }}">
           {{ tag }}
         </a>
@@ -217,6 +225,9 @@
             <div class="text-muted mb-2" style="font-size: 0.7rem;" title="Added via {{ b.added_via or 'unknown' }}">
               <i class="bi bi-calendar-plus me-1"></i>{{ b.added_date or '—' }}{% if b.added_via %} · {{ b.added_via }}{% endif %}
             </div>
+            {% if not can_edit and b.status in ('to_read', 'read') %}
+              <div class="mb-2"><span class="badge {{ 'text-bg-info' if b.status == 'to_read' else 'text-bg-success' }}" style="font-size: 0.7rem;">{{ statuses[b.status] }}</span></div>
+            {% endif %}
             {% if book_tags.get(b.id) %}
               <div class="mb-2">
                 {% for tag_name, tag_color in book_tags.get(b.id, []) %}
@@ -228,7 +239,11 @@
               </div>
             {% endif %}
             {% if can_edit %}
-            <button class="btn btn-sm btn-outline-secondary mt-auto" data-bs-toggle="modal" data-bs-target="#tagModal{{ b.id }}" style="font-size: 0.75rem;">
+            <div class="btn-group btn-group-sm mt-auto mb-2 status-toggle" data-book="{{ b.id }}" data-status="{{ b.status or 'unread' }}">
+              <button type="button" class="btn {{ 'btn-info' if b.status == 'to_read' else 'btn-outline-info' }}" data-set="to_read" title="To Read"><i class="bi bi-bookmark-star"></i></button>
+              <button type="button" class="btn {{ 'btn-success' if b.status == 'read' else 'btn-outline-success' }}" data-set="read" title="{{ 'Finished ' ~ b.finished_date if b.finished_date else 'Already Read' }}"><i class="bi bi-check2-circle"></i></button>
+            </div>
+            <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#tagModal{{ b.id }}" style="font-size: 0.75rem;">
               <i class="bi bi-tags me-1"></i>Tags
             </button>
             <button class="btn btn-sm btn-outline-primary mt-2" data-bs-toggle="modal" data-bs-target="#editionModal{{ b.id }}" style="font-size: 0.75rem;">
@@ -695,6 +710,25 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   }
   
+  // === READING STATUS (one click: To Read / Read; click again to clear) ===
+  document.querySelectorAll('.status-toggle').forEach(group => {
+    group.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-set]');
+      if (!btn) return;
+      const next = group.dataset.status === btn.dataset.set ? 'unread' : btn.dataset.set;
+      const fd = new FormData();
+      fd.append('status', next);
+      const r = await fetch(`/api/book/${group.dataset.book}/status`, { method: 'POST', body: fd });
+      if (!r.ok) return;
+      group.dataset.status = next;
+      group.querySelectorAll('[data-set]').forEach(b => {
+        const kind = b.dataset.set === 'read' ? 'success' : 'info';
+        b.classList.toggle(`btn-${kind}`, b.dataset.set === next);
+        b.classList.toggle(`btn-outline-${kind}`, b.dataset.set !== next);
+      });
+    });
+  });
+
   // Escape API text before putting it into HTML (titles can contain quotes or <, >)
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 

@@ -27,6 +27,7 @@ app.config.update(
 )
 
 TAG_COLORS = {"blue", "green", "red", "yellow", "purple", "pink", "orange", "gray"}
+STATUSES = {"unread": "Unread", "to_read": "To Read", "read": "Read"}
 
 # ---- Access control: optional member (edit) + admin passwords ----
 PUBLIC_ENDPOINTS = {"login", "logout", "static"}
@@ -248,6 +249,8 @@ def ensure_schema():
         cur.execute("UPDATE books SET added_via = 'import' WHERE added_date IS NOT NULL")
     if "release_date" not in book_cols:
         cur.execute("ALTER TABLE books ADD COLUMN release_date TEXT")
+    if "finished_date" not in book_cols:
+        cur.execute("ALTER TABLE books ADD COLUMN finished_date TEXT")
 
     # Ensure defaults
     cur.execute("INSERT OR IGNORE INTO shelves(name) VALUES ('Library')")
@@ -577,6 +580,9 @@ def index():
     sort_by = request.args.get("sort", "recent")  # recent, title, author
     tag_filter = request.args.get("tag", "").strip()
     via_filter = request.args.get("via", "").strip()
+    status_filter = request.args.get("status", "").strip()
+    if status_filter not in STATUSES:
+        status_filter = ""
 
     conn = get_db()
     cur = conn.cursor()
@@ -593,6 +599,8 @@ def index():
         order_clause = "ORDER BY b.title ASC"
     elif sort_by == "added":
         order_clause = "ORDER BY b.added_date IS NULL, b.added_date DESC, b.id DESC"
+    elif sort_by == "finished":
+        order_clause = "ORDER BY b.finished_date IS NULL, b.finished_date DESC, b.id DESC"
     elif sort_by == "author":
         # Extract last name for sorting (last word in author field)
         order_clause = "ORDER BY SUBSTR(b.author, INSTR(b.author, ' ') + 1) ASC, b.author ASC"
@@ -606,6 +614,9 @@ def index():
     if via_filter:
         where.append("COALESCE(b.added_via, 'unknown') = ?")
         params.append(via_filter)
+    if status_filter:
+        where.append("COALESCE(b.status, 'unread') = ?")
+        params.append(status_filter)
     cur.execute(f"""
         SELECT b.* FROM books b
         JOIN shelf_items si ON si.book_id = b.id
@@ -631,6 +642,12 @@ def index():
         GROUP BY via ORDER BY via
     """, (shelf_id,))
     via_counts = cur.fetchall()
+
+    status_counts = dict(cur.execute("""
+        SELECT COALESCE(b.status, 'unread'), COUNT(*) FROM books b
+        JOIN shelf_items si ON si.book_id = b.id
+        WHERE si.shelf_id = ? GROUP BY 1
+    """, (shelf_id,)).fetchall())
     
     # Get ALL unique tags in the library for tag selection
     cur.execute("""
@@ -652,7 +669,7 @@ def index():
     conn.close()
 
     shelves = get_shelves()
-    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, via_filter=via_filter, via_counts=via_counts, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags, today=date.today().isoformat())
+    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, via_filter=via_filter, via_counts=via_counts, status_filter=status_filter, status_counts=status_counts, statuses=STATUSES, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags, today=date.today().isoformat())
 
 @app.route("/search", methods=["POST"])
 def search():
@@ -1221,6 +1238,28 @@ def owned_summary(conn, row) -> dict:
         (row["id"],))]
     return {"id": row["id"], "isbn": row["isbn"] or "", "title": row["title"], "author": row["author"],
             "genre": row["genre"], "cover_url": row["cover_url"] or "", "shelves": ", ".join(shelves)}
+
+def set_status(conn, book_id: int, status: str, finished: str | None = None):
+    if status != "read":
+        finished = None
+    elif not finished:
+        row = conn.execute("SELECT finished_date FROM books WHERE id = ?", (book_id,)).fetchone()
+        finished = (row and row[0]) or date.today().isoformat()
+    conn.execute("UPDATE books SET status = ?, finished_date = ? WHERE id = ?", (status, finished, book_id))
+
+@app.route("/api/book/<int:book_id>/status", methods=["POST"])
+def api_book_status(book_id: int):
+    status = request.form.get("status", "")
+    if status not in STATUSES:
+        return jsonify({"error": "Unknown status."}), 400
+    conn = get_db()
+    set_status(conn, book_id, status)
+    conn.commit()
+    row = conn.execute("SELECT status, finished_date FROM books WHERE id = ?", (book_id,)).fetchone()
+    conn.close()
+    if not row:
+        return jsonify({"error": "Book not found."}), 404
+    return jsonify({"ok": True, "status": row[0], "finished_date": row[1]})
 
 @app.route("/api/book/<int:book_id>/isbn", methods=["POST"])
 def api_book_isbn(book_id: int):
