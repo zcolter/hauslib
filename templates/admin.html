@@ -99,8 +99,21 @@
 
   <div class="card admin-card mb-3">
     <h6>Backup</h6>
-    <p>Download a copy of the whole library (books, shelves, tags, settings).</p>
-    <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_backup') }}"><i class="bi bi-download me-1"></i>Download backup</a>
+    <p>The full backup has everything: books, shelves, tags, settings and uploaded covers. A copy is also saved to <code>{{ backup_dir }}</code> each day.
+      To restore one, run <code>./run.sh admin restore &lt;file&gt;</code> (<code>run.bat</code> on Windows, <code>hauslib-admin</code> on the Pi).</p>
+    <div class="d-flex gap-2 flex-wrap">
+      <a class="btn btn-primary btn-sm" href="{{ url_for('admin_backup_zip') }}"><i class="bi bi-file-earmark-zip me-1"></i>Full backup (.zip)</a>
+      <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_backup') }}"><i class="bi bi-database me-1"></i>Database only (.db)</a>
+    </div>
+  </div>
+
+  <div class="card admin-card mb-3">
+    <h6>Export</h6>
+    <p>Your books with tags, lists and status. The CSV uses Goodreads column names, so Goodreads, StoryGraph and spreadsheets can open it. The JSON has every field.</p>
+    <div class="d-flex gap-2 flex-wrap">
+      <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_export_csv') }}"><i class="bi bi-filetype-csv me-1"></i>Export CSV</a>
+      <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_export_json') }}"><i class="bi bi-filetype-json me-1"></i>Export JSON</a>
+    </div>
   </div>
 </div>
 </body>

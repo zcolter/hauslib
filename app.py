@@ -1269,6 +1269,7 @@ def admin():
         has_google_key=bool(google_api_key()),
         local=is_local_request(),
         db_path=DB_PATH,
+        backup_dir=BACKUP_DIR,
     )
 
 @app.route("/admin/settings", methods=["POST"])
@@ -1306,19 +1307,145 @@ def admin_settings():
 
 @app.route("/admin/backup", methods=["GET"])
 def admin_backup():
-    import tempfile
-    tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-    tmp.close()
-    src = sqlite3.connect(DB_PATH)
-    dst = sqlite3.connect(tmp.name)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "library.db")
+        snapshot_db(path)
+        with open(path, "rb") as f:
+            data = io.BytesIO(f.read())
+    return send_file(data, as_attachment=True, download_name=f"library-{date.today().isoformat()}.db",
+                     mimetype="application/vnd.sqlite3")
+
+@app.route("/admin/backup.zip", methods=["GET"])
+def admin_backup_zip():
+    data = io.BytesIO()
+    write_backup_zip(data)
+    data.seek(0)
+    return send_file(data, as_attachment=True, download_name=f"library-{date.today().isoformat()}.zip",
+                     mimetype="application/zip")
+
+@app.route("/admin/export.csv", methods=["GET"])
+def admin_export_csv():
+    conn = get_db()
+    books = export_books(conn)
+    conn.close()
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(CSV_EXPORT_COLUMNS)
+    for b in books:
+        isbn = b["isbn"] or ""
+        w.writerow([_csv_safe(v) for v in (
+            b["title"], b["author"], isbn if len(isbn) == 10 else "", isbn if len(isbn) == 13 else "",
+            EXPORT_SHELF[b["status"] or "unread"], ", ".join(t["name"] for t in b["tags"]),
+            (b["added_date"] or "")[:10].replace("-", "/"), (b["finished_date"] or "").replace("-", "/"),
+            b["genre"], "; ".join(b["shelves"]), b["cover_url"],
+        )])
+    return send_file(io.BytesIO(out.getvalue().encode("utf-8-sig")), as_attachment=True,
+                     download_name=f"library-{date.today().isoformat()}.csv", mimetype="text/csv")
+
+@app.route("/admin/export.json", methods=["GET"])
+def admin_export_json():
+    conn = get_db()
+    data = {
+        "format": "hauslib", "version": 1, "exported_at": datetime.now().isoformat(timespec="seconds"),
+        "library_name": get_library_name(),
+        "shelves": [r[0] for r in conn.execute("SELECT name FROM shelves ORDER BY name")],
+        "books": export_books(conn),
+    }
+    conn.close()
+    return send_file(io.BytesIO(json.dumps(data, indent=2, ensure_ascii=False).encode()), as_attachment=True,
+                     download_name=f"library-{date.today().isoformat()}.json", mimetype="application/json")
+
+# --------------- export / backup ----------------
+CSV_EXPORT_COLUMNS = ["Title", "Author", "ISBN", "ISBN13", "Exclusive Shelf", "Bookshelves", "Date Added",
+                      "Date Read", "Genre", "Lists", "Cover URL"]
+EXPORT_SHELF = {"read": "read", "to_read": "to-read", "unread": ""}
+BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "backups")
+
+def _csv_safe(v) -> str:
+    # Spreadsheet apps run cells starting with these as formulas
+    v = "" if v is None else str(v)
+    return "'" + v if v.startswith(("=", "+", "-", "@", "\t", "\r")) else v
+
+def export_books(conn) -> list[dict]:
+    shelves, tags = {}, {}
+    for r in conn.execute("SELECT si.book_id, s.name FROM shelf_items si JOIN shelves s ON s.id = si.shelf_id ORDER BY s.name"):
+        shelves.setdefault(r[0], []).append(r[1])
+    for r in conn.execute("SELECT book_id, tag_name, color FROM book_tags ORDER BY tag_name"):
+        tags.setdefault(r[0], []).append({"name": r[1], "color": r[2]})
+    books = [dict(r) for r in conn.execute("SELECT * FROM books ORDER BY id")]
+    for b in books:
+        b["shelves"], b["tags"] = shelves.get(b["id"], []), tags.get(b["id"], [])
+    return books
+
+def snapshot_db(dest: str):
+    src, dst = sqlite3.connect(DB_PATH), sqlite3.connect(dest)
     src.backup(dst)
     src.close()
     dst.close()
-    with open(tmp.name, "rb") as f:
-        data = io.BytesIO(f.read())
-    os.unlink(tmp.name)
-    return send_file(data, as_attachment=True, download_name=f"library-{date.today().isoformat()}.db",
-                     mimetype="application/vnd.sqlite3")
+
+def write_backup_zip(fileobj):
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "library.db")
+        snapshot_db(db)
+        with zipfile.ZipFile(fileobj, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(db, "library.db")
+            for name in sorted(os.listdir(UPLOAD_FOLDER)):
+                path = os.path.join(UPLOAD_FOLDER, name)
+                if os.path.isfile(path) and allowed_file(name):
+                    zf.write(path, f"uploads/{name}")
+
+def daily_backup(keep: int = 14) -> str | None:
+    """Today's full backup in BACKUP_DIR (if not made yet), keeping the newest `keep`."""
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    path = os.path.join(BACKUP_DIR, f"library-{date.today().isoformat()}.zip")
+    made = None
+    if not os.path.exists(path):
+        with open(path + ".part", "wb") as f:
+            write_backup_zip(f)
+        os.replace(path + ".part", path)
+        made = path
+    for old in sorted(glob.glob(os.path.join(BACKUP_DIR, "library-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].zip")))[:-max(keep, 1)]:
+        os.unlink(old)
+    return made
+
+def restore_backup(src: str) -> str:
+    """Replace the library with a .zip or .db backup. Returns where the old library was saved."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db, uploads = os.path.join(tmp, "library.db"), []
+        if zipfile.is_zipfile(src):
+            with zipfile.ZipFile(src) as zf:
+                if "library.db" not in zf.namelist():
+                    raise ValueError("No library.db in that zip.")
+                with open(db, "wb") as f:
+                    f.write(zf.read("library.db"))
+                for name in zf.namelist():
+                    base = name[len("uploads/"):] if name.startswith("uploads/") else ""
+                    if base and base == secure_filename(base) and allowed_file(base):
+                        uploads.append((base, zf.read(name)))
+        else:
+            with open(src, "rb") as s, open(db, "wb") as d:
+                d.write(s.read())
+        try:
+            check = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            ok = check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            tables = {r[0] for r in check.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            check.close()
+        except sqlite3.DatabaseError:
+            ok, tables = False, set()
+        if not ok or not {"books", "shelves", "shelf_items"} <= tables:
+            raise ValueError("That isn't a hauslib library backup.")
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        saved = os.path.join(BACKUP_DIR, f"before-restore-{datetime.now():%Y-%m-%d-%H%M%S}.db")
+        snapshot_db(saved)
+        src_conn, dst_conn = sqlite3.connect(db), sqlite3.connect(DB_PATH)
+        src_conn.backup(dst_conn)
+        src_conn.close()
+        dst_conn.close()
+        for name, data in uploads:
+            with open(os.path.join(UPLOAD_FOLDER, name), "wb") as f:
+                f.write(data)
+    ensure_schema()
+    return saved
 
 # --------------- barcode scanning ----------------
 @app.route("/lookup_isbn", methods=["GET"])
@@ -1548,6 +1675,8 @@ def admin_cli(argv: list[str]) -> int:
   public-view yes|no      let visitors browse without logging in
   set-name "Name"         rename the library
   status                  show current settings
+  backup [--keep N]       save today's full backup (.zip) to backups/, keep the newest N (default 14)
+  restore <file> [--yes]  replace the library with a .zip or .db backup
   hash-password           read a password on stdin, print its hash (used by setup scripts)"""
     if not argv:
         print(usage)
@@ -1587,6 +1716,23 @@ def admin_cli(argv: list[str]) -> int:
         print(f"Admin password:    {'set' if admin_password_hash() else 'none (/admin only works on this machine)'}")
         print(f"Visitors browse:   {'yes' if public_view() else 'no'}")
         print(f"Google Books key:  {'set' if google_api_key() else 'none (using Open Library)'}")
+    elif cmd == "backup":
+        nxt = args[args.index("--keep") + 1:][:1] if "--keep" in args else []
+        made = daily_backup(int(nxt[0]) if nxt and nxt[0].isdigit() else 14)
+        if made:
+            print(f"==> Backed up to {made}")
+    elif cmd == "restore" and args and not args[0].startswith("-"):
+        if not os.path.isfile(args[0]):
+            print(f"No such file: {args[0]}")
+            return 1
+        if "--yes" not in args and input(f"Replace the library at {DB_PATH} with {args[0]}? [y/N] ").lower() not in ("y", "yes"):
+            return 1
+        try:
+            saved = restore_backup(args[0])
+        except ValueError as e:
+            print(e)
+            return 1
+        print(f"Restored. The previous library was saved to {saved}")
     else:
         print(usage)
         return 1

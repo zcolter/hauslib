@@ -14,7 +14,8 @@ Built with Python, Flask and SQLite.
 - Add books by hand when they aren't in any database yet (preorders, etc.)
 - Tags with colors, sorting, filtering by tag or by how a book was added
 - Covers from Open Library, or upload your own
-- CSV import
+- Import from Goodreads, StoryGraph or any CSV, with a preview that skips books you already have
+- Export to CSV (Goodreads columns) or JSON, and full backups that include uploaded covers
 - Optional passwords: one to edit, one for the admin page
 
 ## Running it
@@ -77,6 +78,13 @@ There's also a command line version:
 ./run.sh admin set-password
 ./run.sh admin set-admin-password
 ```
+
+## Moving your books in and out
+
+- **Import:** in the menu, choose Import CSV and pick a Goodreads export (My Books → Import and export → Export library) or a StoryGraph export (Manage account → Export StoryGraph library). Any CSV with `Title` and `Author` columns works too. A preview shows what's new and what you already have before anything is saved. Read status, shelves (as tags), dates and ISBNs come along.
+- **Export:** `/admin` has a CSV export with Goodreads column names and a JSON export with every field.
+- **Backups:** `/admin` → Full backup (.zip) downloads the database plus uploaded covers. `run.sh`/`run.bat` also save one to `backups/` each day the library starts, keeping the newest 14, and the Pi saves one every night in `/var/lib/hauslib/backups/` (newest 30).
+- **Restore:** `./run.sh admin restore backups/library-2026-12-29.zip` (or a `.db` file). Your current library is saved to `backups/before-restore-….db` first. On the Pi, copy the file somewhere the `hauslib` user can read (e.g. `/tmp`) and run `hauslib-admin restore /tmp/<file>`.
 
 ## Book data
 
