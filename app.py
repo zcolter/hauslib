@@ -1,11 +1,17 @@
+import csv
+import glob
 import io
 import ipaddress
+import json
 import os
 import re
+import secrets
 import sys
+import tempfile
 import time
 import sqlite3
 import unicodedata
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from urllib.parse import urlparse
@@ -799,88 +805,196 @@ def fetch_covers_parallel(books) -> dict:
         urls = pool.map(lambda b: fetch_cover_for_book(b[1], b[2]), books)
         return {b[0]: url for b, url in zip(books, urls) if url}
 
+# --------------- import ----------------
+READ_STATUS_MAP = {"read": "read", "to-read": "to_read", "currently-reading": "to_read", "paused": "to_read"}
+EXCLUSIVE_SHELVES = {"read", "to-read", "currently-reading"}
+
+def _cell(row: dict, key: str) -> str:
+    v = (row.get(key) or "").strip()
+    # Undo the formula guard our CSV export adds
+    return v[1:] if v.startswith("'") and v[1:2] in ("=", "+", "-", "@") else v
+
+def _split(v: str, sep: str = ",") -> list[str]:
+    return [p.strip() for p in (v or "").split(sep) if p.strip()]
+
+def parse_date(v: str) -> str | None:
+    for fmt in ("%Y/%m/%d", "%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime((v or "").strip()[:10], fmt).date().isoformat()
+        except ValueError:
+            pass
+    return None
+
+def import_format(headers) -> str | None:
+    h = set(headers or [])
+    if "Exclusive Shelf" in h:
+        return "goodreads"  # also hauslib's own CSV export
+    if "Read Status" in h and "Authors" in h:
+        return "storygraph"
+    if "Title" in h and h & {"Author", "Author F.", "Author L. Name"}:
+        return "simple"
+    return None
+
+def parse_import_row(row: dict, fmt: str) -> dict | None:
+    g = lambda k: _cell(row, k)
+    title = g("Title")[:300]
+    if not title:
+        return None
+    if fmt == "goodreads":
+        author = g("Author")
+        isbn = normalize_isbn(g("ISBN13")) or normalize_isbn(g("ISBN"))
+        status = READ_STATUS_MAP.get(g("Exclusive Shelf").lower(), "unread")
+        tags = [t for t in _split(g("Bookshelves")) if t.lower() not in EXCLUSIVE_SHELVES]
+        added, finished = parse_date(g("Date Added")), parse_date(g("Date Read"))
+    elif fmt == "storygraph":
+        author = g("Authors")
+        isbn = normalize_isbn(g("ISBN/UID"))
+        status = READ_STATUS_MAP.get(g("Read Status").lower(), "unread")
+        tags = _split(g("Tags"))
+        added, finished = parse_date(g("Date Added")), parse_date(g("Last Date Read"))
+    else:
+        author = g("Author") or " ".join(p for p in (g("Author F."), g("Author L. Name")) if p)
+        isbn = normalize_isbn(g("ISBN"))
+        status, tags, added, finished = "unread", [], None, None
+    if isbn and len(isbn) == 10:
+        isbn = isbn10_to_13(isbn)
+    cover = g("Cover URL")
+    return {
+        "title": title,
+        "author": author[:200] or "Unknown Author",
+        "isbn": isbn,
+        "status": status,
+        "tags": list(dict.fromkeys(t[:50] for t in tags))[:20],
+        "lists": _split(g("Lists"), ";")[:20],
+        "genre": g("Genre")[:100] or None,
+        "cover_url": cover if cover.startswith(("https://", "/static/uploads/")) else "",
+        "added_date": added,
+        "finished_date": finished if status == "read" else None,
+    }
+
+def parse_import_csv(data: bytes) -> tuple[str | None, list[dict], int]:
+    reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig", errors="replace"), newline=""))
+    fmt = import_format(reader.fieldnames)
+    if not fmt:
+        return None, [], 0
+    rows, skipped = [], 0
+    for raw in reader:
+        row = parse_import_row(raw, fmt)
+        if row:
+            rows.append(row)
+        else:
+            skipped += 1
+    return fmt, rows, skipped
+
+def _tag_color(conn, name: str) -> str:
+    row = conn.execute("SELECT color FROM book_tags WHERE tag_name = ? LIMIT 1", (name,)).fetchone()
+    return row[0] if row else "gray"
+
+def run_import(conn, rows: list[dict], shelf_id: int, separate: set[int]) -> dict:
+    """Apply rows in the open transaction; the caller commits or rolls back (dry run)."""
+    shelves = {r["name"].lower(): r["id"] for r in conn.execute("SELECT id, name FROM shelves")}
+    result = {"new": [], "existing": [], "unsure": []}
+    for i, r in enumerate(rows):
+        match, sure = None, False
+        if r["isbn"]:
+            match = conn.execute("SELECT * FROM books WHERE isbn = ?", (r["isbn"],)).fetchone()
+            sure = match is not None
+        if not match:
+            match, sure = find_owned_book(conn, r["title"], r["author"])
+        if match and not sure:
+            result["unsure"].append({**r, "i": i, "match_title": match["title"], "match_author": match["author"]})
+            if i in separate:
+                match = None
+        if match:
+            book_id = match["id"]
+            backfill_isbn(conn, book_id, r["isbn"])
+            conn.execute(
+                "UPDATE books SET genre = COALESCE(NULLIF(genre, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?) "
+                "WHERE id = ?", (r["genre"], r["cover_url"], book_id))
+            if match["status"] in (None, "unread") and r["status"] != "unread":
+                set_status(conn, book_id, r["status"], r["finished_date"])
+            if sure:
+                result["existing"].append({**r, "id": book_id, "match_title": match["title"]})
+        else:
+            cur = conn.execute(
+                "INSERT INTO books (title, author, genre, status, added_date, added_via, cover_url, isbn, finished_date) "
+                "VALUES (?, ?, ?, ?, COALESCE(?, date('now', 'localtime')), 'import', ?, ?, ?)",
+                (r["title"], r["author"], r["genre"], r["status"], r["added_date"], r["cover_url"], r["isbn"],
+                 r["finished_date"]))
+            book_id = cur.lastrowid
+            result["new"].append({**r, "id": book_id})
+        for tag in r["tags"]:
+            conn.execute("INSERT OR IGNORE INTO book_tags (book_id, tag_name, color) VALUES (?, ?, ?)",
+                         (book_id, tag, _tag_color(conn, tag)))
+        targets = [shelves[n.lower()] for n in r["lists"] if n.lower() in shelves] or [shelf_id]
+        conn.executemany("INSERT OR IGNORE INTO shelf_items(shelf_id, book_id) VALUES (?, ?)",
+                         [(s, book_id) for s in targets])
+    return result
+
+def _import_file(token: str) -> str:
+    return os.path.join(tempfile.gettempdir(), f"hauslib-import-{token}.json")
+
+def _fetch_import_covers(books: list[dict]) -> dict:
+    def one(b):
+        return (b["isbn"] and open_library_cover_for_isbn(b["isbn"])) or fetch_cover_for_book(b["title"], b["author"])
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return {b["id"]: url for b, url in zip(books, pool.map(one, books)) if url}
+
+FORMAT_NAMES = {"goodreads": "Goodreads", "storygraph": "StoryGraph", "simple": "CSV"}
+
 @app.route("/import_csv", methods=["POST"])
 def import_csv():
-    import csv
-    import io
-    from datetime import datetime
-    
     shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
-    
-    if 'csv_file' not in request.files:
-        flash("No file provided.", "danger")
-        return redirect(url_for("index", shelf=shelf_id))
-    
-    file = request.files['csv_file']
-    if file.filename == '':
+    file = request.files.get("csv_file")
+    if not file or not file.filename:
         flash("No file selected.", "danger")
         return redirect(url_for("index", shelf=shelf_id))
-    
-    if not file.filename.endswith('.csv'):
-        flash("Please upload a CSV file.", "danger")
+    fmt, rows, skipped = parse_import_csv(file.stream.read())
+    if not fmt:
+        flash("That doesn't look like a Goodreads or StoryGraph export, or a CSV with Title and Author columns.", "danger")
         return redirect(url_for("index", shelf=shelf_id))
-    
+    if not rows:
+        flash("No books found in that file.", "warning")
+        return redirect(url_for("index", shelf=shelf_id))
+    for old in glob.glob(_import_file("*")):
+        if time.time() - os.path.getmtime(old) > 86400:
+            os.unlink(old)
+    token = secrets.token_urlsafe(16)
+    with os.fdopen(os.open(_import_file(token), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        json.dump({"fmt": fmt, "rows": rows, "skipped": skipped, "shelf_id": shelf_id}, f)
+    session["import_token"] = token
+    conn = get_db()
     try:
-        # Read CSV file
-        stream = io.StringIO(file.stream.read().decode("UTF8"), newline=None)
-        csv_reader = csv.DictReader(stream)
-        
-        conn = get_db()
-        cur = conn.cursor()
-        added_count = 0
-        skipped_count = 0
-        books_to_fetch = []
-        
-        for row in csv_reader:
-            # Parse CSV columns
-            title = row.get('Title', '').strip()
-            author_first = row.get('Author F.', '').strip()
-            author_last = row.get('Author L. Name', '').strip()
-            
-            # Combine author name
-            author_parts = [author_first, author_last]
-            author = ' '.join(p for p in author_parts if p)
-            
-            # Skip if missing required fields
-            if not title or not author:
-                skipped_count += 1
-                continue
-            
-            existing, sure = find_owned_book(conn, title, author)
-
-            if existing and sure:
-                book_id = existing[0]
-            else:
-                # Insert new book
-                cur.execute(
-                    "INSERT INTO books (title, author, status, added_date, added_via) VALUES (?, ?, 'unread', ?, 'import')",
-                    (title, author, datetime.now().strftime('%Y-%m-%d'))
-                )
-                book_id = cur.lastrowid
-                added_count += 1
-                books_to_fetch.append((book_id, title, author))
-            
-            # Link to shelf
-            cur.execute("INSERT OR IGNORE INTO shelf_items(shelf_id, book_id) VALUES (?,?)", (shelf_id, book_id))
-        
-        conn.commit()
-        
-        # Fetch covers for newly added books
-        for book_id, cover_url in fetch_covers_parallel(books_to_fetch).items():
-            cur.execute("UPDATE books SET cover_url = ? WHERE id = ?", (cover_url, book_id))
-        
-        conn.commit()
+        plan = run_import(conn, rows, shelf_id, set())
+    finally:
+        conn.rollback()
         conn.close()
-        
-        if added_count > 0:
-            flash(f"Successfully imported {added_count} book{'s' if added_count != 1 else ''} with covers.{' Skipped ' + str(skipped_count) + ' invalid row(s).' if skipped_count > 0 else ''}", "success")
-        else:
-            flash(f"No new books imported.{' Skipped ' + str(skipped_count) + ' invalid row(s).' if skipped_count > 0 else ''}", "warning")
-        
-    except Exception as e:
-        flash(f"Error importing CSV: {str(e)}", "danger")
-    
-    return redirect(url_for("index", shelf=shelf_id))
+    shelf = next((s for s in get_shelves() if s["id"] == shelf_id), None)
+    return render_template("import_preview.html", plan=plan, skipped=skipped, fmt=FORMAT_NAMES[fmt],
+                           filename=file.filename, shelf=shelf, statuses=STATUSES)
+
+@app.route("/import_csv/confirm", methods=["POST"])
+def import_csv_confirm():
+    token = session.pop("import_token", None)
+    path = _import_file(token) if token and re.fullmatch(r"[\w-]+", token) else None
+    if not path or not os.path.exists(path):
+        flash("That import expired. Choose the file again.", "warning")
+        return redirect(url_for("index"))
+    with open(path) as f:
+        data = json.load(f)
+    os.unlink(path)
+    separate = {int(i) for i in request.form.getlist("separate") if i.isdigit()}
+    conn = get_db()
+    result = run_import(conn, data["rows"], data["shelf_id"], separate)
+    conn.commit()
+    need_cover = [b for b in result["new"] if not b["cover_url"]]
+    covers = _fetch_import_covers(need_cover)
+    conn.executemany("UPDATE books SET cover_url = ? WHERE id = ?", [(u, i) for i, u in covers.items()])
+    conn.commit()
+    conn.close()
+    n, e = len(result["new"]), len(result["existing"]) + len(result["unsure"]) - len(separate & {u["i"] for u in result["unsure"]})
+    flash(f"Imported {n} new book{'s' if n != 1 else ''}; {e} already in your library got any missing details filled in.", "success")
+    return redirect(url_for("index", shelf=data["shelf_id"]))
 
 @app.route("/add_tag/<int:book_id>", methods=["POST"])
 def add_tag(book_id: int):
@@ -1155,6 +1269,7 @@ def admin():
         has_google_key=bool(google_api_key()),
         local=is_local_request(),
         db_path=DB_PATH,
+        backup_dir=BACKUP_DIR,
     )
 
 @app.route("/admin/settings", methods=["POST"])
@@ -1192,19 +1307,145 @@ def admin_settings():
 
 @app.route("/admin/backup", methods=["GET"])
 def admin_backup():
-    import tempfile
-    tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-    tmp.close()
-    src = sqlite3.connect(DB_PATH)
-    dst = sqlite3.connect(tmp.name)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "library.db")
+        snapshot_db(path)
+        with open(path, "rb") as f:
+            data = io.BytesIO(f.read())
+    return send_file(data, as_attachment=True, download_name=f"library-{date.today().isoformat()}.db",
+                     mimetype="application/vnd.sqlite3")
+
+@app.route("/admin/backup.zip", methods=["GET"])
+def admin_backup_zip():
+    data = io.BytesIO()
+    write_backup_zip(data)
+    data.seek(0)
+    return send_file(data, as_attachment=True, download_name=f"library-{date.today().isoformat()}.zip",
+                     mimetype="application/zip")
+
+@app.route("/admin/export.csv", methods=["GET"])
+def admin_export_csv():
+    conn = get_db()
+    books = export_books(conn)
+    conn.close()
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(CSV_EXPORT_COLUMNS)
+    for b in books:
+        isbn = b["isbn"] or ""
+        w.writerow([_csv_safe(v) for v in (
+            b["title"], b["author"], isbn if len(isbn) == 10 else "", isbn if len(isbn) == 13 else "",
+            EXPORT_SHELF[b["status"] or "unread"], ", ".join(t["name"] for t in b["tags"]),
+            (b["added_date"] or "")[:10].replace("-", "/"), (b["finished_date"] or "").replace("-", "/"),
+            b["genre"], "; ".join(b["shelves"]), b["cover_url"],
+        )])
+    return send_file(io.BytesIO(out.getvalue().encode("utf-8-sig")), as_attachment=True,
+                     download_name=f"library-{date.today().isoformat()}.csv", mimetype="text/csv")
+
+@app.route("/admin/export.json", methods=["GET"])
+def admin_export_json():
+    conn = get_db()
+    data = {
+        "format": "hauslib", "version": 1, "exported_at": datetime.now().isoformat(timespec="seconds"),
+        "library_name": get_library_name(),
+        "shelves": [r[0] for r in conn.execute("SELECT name FROM shelves ORDER BY name")],
+        "books": export_books(conn),
+    }
+    conn.close()
+    return send_file(io.BytesIO(json.dumps(data, indent=2, ensure_ascii=False).encode()), as_attachment=True,
+                     download_name=f"library-{date.today().isoformat()}.json", mimetype="application/json")
+
+# --------------- export / backup ----------------
+CSV_EXPORT_COLUMNS = ["Title", "Author", "ISBN", "ISBN13", "Exclusive Shelf", "Bookshelves", "Date Added",
+                      "Date Read", "Genre", "Lists", "Cover URL"]
+EXPORT_SHELF = {"read": "read", "to_read": "to-read", "unread": ""}
+BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "backups")
+
+def _csv_safe(v) -> str:
+    # Spreadsheet apps run cells starting with these as formulas
+    v = "" if v is None else str(v)
+    return "'" + v if v.startswith(("=", "+", "-", "@", "\t", "\r")) else v
+
+def export_books(conn) -> list[dict]:
+    shelves, tags = {}, {}
+    for r in conn.execute("SELECT si.book_id, s.name FROM shelf_items si JOIN shelves s ON s.id = si.shelf_id ORDER BY s.name"):
+        shelves.setdefault(r[0], []).append(r[1])
+    for r in conn.execute("SELECT book_id, tag_name, color FROM book_tags ORDER BY tag_name"):
+        tags.setdefault(r[0], []).append({"name": r[1], "color": r[2]})
+    books = [dict(r) for r in conn.execute("SELECT * FROM books ORDER BY id")]
+    for b in books:
+        b["shelves"], b["tags"] = shelves.get(b["id"], []), tags.get(b["id"], [])
+    return books
+
+def snapshot_db(dest: str):
+    src, dst = sqlite3.connect(DB_PATH), sqlite3.connect(dest)
     src.backup(dst)
     src.close()
     dst.close()
-    with open(tmp.name, "rb") as f:
-        data = io.BytesIO(f.read())
-    os.unlink(tmp.name)
-    return send_file(data, as_attachment=True, download_name=f"library-{date.today().isoformat()}.db",
-                     mimetype="application/vnd.sqlite3")
+
+def write_backup_zip(fileobj):
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "library.db")
+        snapshot_db(db)
+        with zipfile.ZipFile(fileobj, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(db, "library.db")
+            for name in sorted(os.listdir(UPLOAD_FOLDER)):
+                path = os.path.join(UPLOAD_FOLDER, name)
+                if os.path.isfile(path) and allowed_file(name):
+                    zf.write(path, f"uploads/{name}")
+
+def daily_backup(keep: int = 14) -> str | None:
+    """Today's full backup in BACKUP_DIR (if not made yet), keeping the newest `keep`."""
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    path = os.path.join(BACKUP_DIR, f"library-{date.today().isoformat()}.zip")
+    made = None
+    if not os.path.exists(path):
+        with open(path + ".part", "wb") as f:
+            write_backup_zip(f)
+        os.replace(path + ".part", path)
+        made = path
+    for old in sorted(glob.glob(os.path.join(BACKUP_DIR, "library-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].zip")))[:-max(keep, 1)]:
+        os.unlink(old)
+    return made
+
+def restore_backup(src: str) -> str:
+    """Replace the library with a .zip or .db backup. Returns where the old library was saved."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db, uploads = os.path.join(tmp, "library.db"), []
+        if zipfile.is_zipfile(src):
+            with zipfile.ZipFile(src) as zf:
+                if "library.db" not in zf.namelist():
+                    raise ValueError("No library.db in that zip.")
+                with open(db, "wb") as f:
+                    f.write(zf.read("library.db"))
+                for name in zf.namelist():
+                    base = name[len("uploads/"):] if name.startswith("uploads/") else ""
+                    if base and base == secure_filename(base) and allowed_file(base):
+                        uploads.append((base, zf.read(name)))
+        else:
+            with open(src, "rb") as s, open(db, "wb") as d:
+                d.write(s.read())
+        try:
+            check = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            ok = check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            tables = {r[0] for r in check.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            check.close()
+        except sqlite3.DatabaseError:
+            ok, tables = False, set()
+        if not ok or not {"books", "shelves", "shelf_items"} <= tables:
+            raise ValueError("That isn't a hauslib library backup.")
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        saved = os.path.join(BACKUP_DIR, f"before-restore-{datetime.now():%Y-%m-%d-%H%M%S}.db")
+        snapshot_db(saved)
+        src_conn, dst_conn = sqlite3.connect(db), sqlite3.connect(DB_PATH)
+        src_conn.backup(dst_conn)
+        src_conn.close()
+        dst_conn.close()
+        for name, data in uploads:
+            with open(os.path.join(UPLOAD_FOLDER, name), "wb") as f:
+                f.write(data)
+    ensure_schema()
+    return saved
 
 # --------------- barcode scanning ----------------
 @app.route("/lookup_isbn", methods=["GET"])
@@ -1434,6 +1675,8 @@ def admin_cli(argv: list[str]) -> int:
   public-view yes|no      let visitors browse without logging in
   set-name "Name"         rename the library
   status                  show current settings
+  backup [--keep N]       save today's full backup (.zip) to backups/, keep the newest N (default 14)
+  restore <file> [--yes]  replace the library with a .zip or .db backup
   hash-password           read a password on stdin, print its hash (used by setup scripts)"""
     if not argv:
         print(usage)
@@ -1473,6 +1716,23 @@ def admin_cli(argv: list[str]) -> int:
         print(f"Admin password:    {'set' if admin_password_hash() else 'none (/admin only works on this machine)'}")
         print(f"Visitors browse:   {'yes' if public_view() else 'no'}")
         print(f"Google Books key:  {'set' if google_api_key() else 'none (using Open Library)'}")
+    elif cmd == "backup":
+        nxt = args[args.index("--keep") + 1:][:1] if "--keep" in args else []
+        made = daily_backup(int(nxt[0]) if nxt and nxt[0].isdigit() else 14)
+        if made:
+            print(f"==> Backed up to {made}")
+    elif cmd == "restore" and args and not args[0].startswith("-"):
+        if not os.path.isfile(args[0]):
+            print(f"No such file: {args[0]}")
+            return 1
+        if "--yes" not in args and input(f"Replace the library at {DB_PATH} with {args[0]}? [y/N] ").lower() not in ("y", "yes"):
+            return 1
+        try:
+            saved = restore_backup(args[0])
+        except ValueError as e:
+            print(e)
+            return 1
+        print(f"Restored. The previous library was saved to {saved}")
     else:
         print(usage)
         return 1

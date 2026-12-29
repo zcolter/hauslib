@@ -54,6 +54,9 @@ fi
 PORT=$(grep -E '^PORT=' .env | cut -d= -f2); PORT=${PORT:-8080}
 BIND=$(grep -E '^HOST=' .env | cut -d= -f2); BIND=${BIND:-127.0.0.1}
 
+# Daily backup (DB + covers) in backups/, newest 14 kept
+.venv/bin/python app.py admin backup 2>/dev/null || echo "    Backup failed; starting anyway."
+
 # 3. Run
 if .venv/bin/python -c "import socket,sys; s=socket.socket(); sys.exit(s.connect_ex(('127.0.0.1', $PORT)) != 0)"; then
   echo "Port $PORT is already in use (is the library already running?). Change PORT in .env to use another."

@@ -40,6 +40,9 @@ for /f "tokens=1,* delims==" %%a in ('findstr /b "PORT= HOST=" .env') do (
   if "%%a"=="HOST" set "BIND=%%b"
 )
 
+rem Daily backup (DB + covers) in backups\, newest 14 kept
+".venv\Scripts\python.exe" app.py admin backup 2>nul || echo     Backup failed; starting anyway.
+
 echo.
 if /i "%~1"=="--dev" (
   echo ==^> Dev mode: http://127.0.0.1:%PORT%

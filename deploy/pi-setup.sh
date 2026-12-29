@@ -166,7 +166,7 @@ WantedBy=multi-user.target
 UNIT
 
 $SUDO tee /etc/cron.d/hauslib-backup >/dev/null <<CRON
-15 3 * * * hauslib sqlite3 $DATA_DIR/library.db ".backup '$DATA_DIR/backups/library-\$(date +\\%F).db'" && ls -1t $DATA_DIR/backups/library-*.db | tail -n +31 | xargs -r rm --
+15 3 * * * hauslib env HAUSLIB_ENV_FILE=$ENV_FILE HAUSLIB_DB=$DATA_DIR/library.db $APP_DIR/.venv/bin/python $APP_DIR/app.py admin backup --keep 30 >/dev/null 2>&1
 CRON
 
 $SUDO systemctl daemon-reload
