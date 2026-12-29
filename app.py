@@ -1,11 +1,17 @@
+import csv
+import glob
 import io
 import ipaddress
+import json
 import os
 import re
+import secrets
 import sys
+import tempfile
 import time
 import sqlite3
 import unicodedata
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from urllib.parse import urlparse
@@ -799,88 +805,196 @@ def fetch_covers_parallel(books) -> dict:
         urls = pool.map(lambda b: fetch_cover_for_book(b[1], b[2]), books)
         return {b[0]: url for b, url in zip(books, urls) if url}
 
+# --------------- import ----------------
+READ_STATUS_MAP = {"read": "read", "to-read": "to_read", "currently-reading": "to_read", "paused": "to_read"}
+EXCLUSIVE_SHELVES = {"read", "to-read", "currently-reading"}
+
+def _cell(row: dict, key: str) -> str:
+    v = (row.get(key) or "").strip()
+    # Undo the formula guard our CSV export adds
+    return v[1:] if v.startswith("'") and v[1:2] in ("=", "+", "-", "@") else v
+
+def _split(v: str, sep: str = ",") -> list[str]:
+    return [p.strip() for p in (v or "").split(sep) if p.strip()]
+
+def parse_date(v: str) -> str | None:
+    for fmt in ("%Y/%m/%d", "%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime((v or "").strip()[:10], fmt).date().isoformat()
+        except ValueError:
+            pass
+    return None
+
+def import_format(headers) -> str | None:
+    h = set(headers or [])
+    if "Exclusive Shelf" in h:
+        return "goodreads"  # also hauslib's own CSV export
+    if "Read Status" in h and "Authors" in h:
+        return "storygraph"
+    if "Title" in h and h & {"Author", "Author F.", "Author L. Name"}:
+        return "simple"
+    return None
+
+def parse_import_row(row: dict, fmt: str) -> dict | None:
+    g = lambda k: _cell(row, k)
+    title = g("Title")[:300]
+    if not title:
+        return None
+    if fmt == "goodreads":
+        author = g("Author")
+        isbn = normalize_isbn(g("ISBN13")) or normalize_isbn(g("ISBN"))
+        status = READ_STATUS_MAP.get(g("Exclusive Shelf").lower(), "unread")
+        tags = [t for t in _split(g("Bookshelves")) if t.lower() not in EXCLUSIVE_SHELVES]
+        added, finished = parse_date(g("Date Added")), parse_date(g("Date Read"))
+    elif fmt == "storygraph":
+        author = g("Authors")
+        isbn = normalize_isbn(g("ISBN/UID"))
+        status = READ_STATUS_MAP.get(g("Read Status").lower(), "unread")
+        tags = _split(g("Tags"))
+        added, finished = parse_date(g("Date Added")), parse_date(g("Last Date Read"))
+    else:
+        author = g("Author") or " ".join(p for p in (g("Author F."), g("Author L. Name")) if p)
+        isbn = normalize_isbn(g("ISBN"))
+        status, tags, added, finished = "unread", [], None, None
+    if isbn and len(isbn) == 10:
+        isbn = isbn10_to_13(isbn)
+    cover = g("Cover URL")
+    return {
+        "title": title,
+        "author": author[:200] or "Unknown Author",
+        "isbn": isbn,
+        "status": status,
+        "tags": list(dict.fromkeys(t[:50] for t in tags))[:20],
+        "lists": _split(g("Lists"), ";")[:20],
+        "genre": g("Genre")[:100] or None,
+        "cover_url": cover if cover.startswith(("https://", "/static/uploads/")) else "",
+        "added_date": added,
+        "finished_date": finished if status == "read" else None,
+    }
+
+def parse_import_csv(data: bytes) -> tuple[str | None, list[dict], int]:
+    reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig", errors="replace"), newline=""))
+    fmt = import_format(reader.fieldnames)
+    if not fmt:
+        return None, [], 0
+    rows, skipped = [], 0
+    for raw in reader:
+        row = parse_import_row(raw, fmt)
+        if row:
+            rows.append(row)
+        else:
+            skipped += 1
+    return fmt, rows, skipped
+
+def _tag_color(conn, name: str) -> str:
+    row = conn.execute("SELECT color FROM book_tags WHERE tag_name = ? LIMIT 1", (name,)).fetchone()
+    return row[0] if row else "gray"
+
+def run_import(conn, rows: list[dict], shelf_id: int, separate: set[int]) -> dict:
+    """Apply rows in the open transaction; the caller commits or rolls back (dry run)."""
+    shelves = {r["name"].lower(): r["id"] for r in conn.execute("SELECT id, name FROM shelves")}
+    result = {"new": [], "existing": [], "unsure": []}
+    for i, r in enumerate(rows):
+        match, sure = None, False
+        if r["isbn"]:
+            match = conn.execute("SELECT * FROM books WHERE isbn = ?", (r["isbn"],)).fetchone()
+            sure = match is not None
+        if not match:
+            match, sure = find_owned_book(conn, r["title"], r["author"])
+        if match and not sure:
+            result["unsure"].append({**r, "i": i, "match_title": match["title"], "match_author": match["author"]})
+            if i in separate:
+                match = None
+        if match:
+            book_id = match["id"]
+            backfill_isbn(conn, book_id, r["isbn"])
+            conn.execute(
+                "UPDATE books SET genre = COALESCE(NULLIF(genre, ''), ?), cover_url = COALESCE(NULLIF(cover_url, ''), ?) "
+                "WHERE id = ?", (r["genre"], r["cover_url"], book_id))
+            if match["status"] in (None, "unread") and r["status"] != "unread":
+                set_status(conn, book_id, r["status"], r["finished_date"])
+            if sure:
+                result["existing"].append({**r, "id": book_id, "match_title": match["title"]})
+        else:
+            cur = conn.execute(
+                "INSERT INTO books (title, author, genre, status, added_date, added_via, cover_url, isbn, finished_date) "
+                "VALUES (?, ?, ?, ?, COALESCE(?, date('now', 'localtime')), 'import', ?, ?, ?)",
+                (r["title"], r["author"], r["genre"], r["status"], r["added_date"], r["cover_url"], r["isbn"],
+                 r["finished_date"]))
+            book_id = cur.lastrowid
+            result["new"].append({**r, "id": book_id})
+        for tag in r["tags"]:
+            conn.execute("INSERT OR IGNORE INTO book_tags (book_id, tag_name, color) VALUES (?, ?, ?)",
+                         (book_id, tag, _tag_color(conn, tag)))
+        targets = [shelves[n.lower()] for n in r["lists"] if n.lower() in shelves] or [shelf_id]
+        conn.executemany("INSERT OR IGNORE INTO shelf_items(shelf_id, book_id) VALUES (?, ?)",
+                         [(s, book_id) for s in targets])
+    return result
+
+def _import_file(token: str) -> str:
+    return os.path.join(tempfile.gettempdir(), f"hauslib-import-{token}.json")
+
+def _fetch_import_covers(books: list[dict]) -> dict:
+    def one(b):
+        return (b["isbn"] and open_library_cover_for_isbn(b["isbn"])) or fetch_cover_for_book(b["title"], b["author"])
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return {b["id"]: url for b, url in zip(books, pool.map(one, books)) if url}
+
+FORMAT_NAMES = {"goodreads": "Goodreads", "storygraph": "StoryGraph", "simple": "CSV"}
+
 @app.route("/import_csv", methods=["POST"])
 def import_csv():
-    import csv
-    import io
-    from datetime import datetime
-    
     shelf_id = request.form.get("shelf_id", type=int) or get_default_shelf_id()
-    
-    if 'csv_file' not in request.files:
-        flash("No file provided.", "danger")
-        return redirect(url_for("index", shelf=shelf_id))
-    
-    file = request.files['csv_file']
-    if file.filename == '':
+    file = request.files.get("csv_file")
+    if not file or not file.filename:
         flash("No file selected.", "danger")
         return redirect(url_for("index", shelf=shelf_id))
-    
-    if not file.filename.endswith('.csv'):
-        flash("Please upload a CSV file.", "danger")
+    fmt, rows, skipped = parse_import_csv(file.stream.read())
+    if not fmt:
+        flash("That doesn't look like a Goodreads or StoryGraph export, or a CSV with Title and Author columns.", "danger")
         return redirect(url_for("index", shelf=shelf_id))
-    
+    if not rows:
+        flash("No books found in that file.", "warning")
+        return redirect(url_for("index", shelf=shelf_id))
+    for old in glob.glob(_import_file("*")):
+        if time.time() - os.path.getmtime(old) > 86400:
+            os.unlink(old)
+    token = secrets.token_urlsafe(16)
+    with open(_import_file(token), "w") as f:
+        json.dump({"fmt": fmt, "rows": rows, "skipped": skipped, "shelf_id": shelf_id}, f)
+    session["import_token"] = token
+    conn = get_db()
     try:
-        # Read CSV file
-        stream = io.StringIO(file.stream.read().decode("UTF8"), newline=None)
-        csv_reader = csv.DictReader(stream)
-        
-        conn = get_db()
-        cur = conn.cursor()
-        added_count = 0
-        skipped_count = 0
-        books_to_fetch = []
-        
-        for row in csv_reader:
-            # Parse CSV columns
-            title = row.get('Title', '').strip()
-            author_first = row.get('Author F.', '').strip()
-            author_last = row.get('Author L. Name', '').strip()
-            
-            # Combine author name
-            author_parts = [author_first, author_last]
-            author = ' '.join(p for p in author_parts if p)
-            
-            # Skip if missing required fields
-            if not title or not author:
-                skipped_count += 1
-                continue
-            
-            existing, sure = find_owned_book(conn, title, author)
-
-            if existing and sure:
-                book_id = existing[0]
-            else:
-                # Insert new book
-                cur.execute(
-                    "INSERT INTO books (title, author, status, added_date, added_via) VALUES (?, ?, 'unread', ?, 'import')",
-                    (title, author, datetime.now().strftime('%Y-%m-%d'))
-                )
-                book_id = cur.lastrowid
-                added_count += 1
-                books_to_fetch.append((book_id, title, author))
-            
-            # Link to shelf
-            cur.execute("INSERT OR IGNORE INTO shelf_items(shelf_id, book_id) VALUES (?,?)", (shelf_id, book_id))
-        
-        conn.commit()
-        
-        # Fetch covers for newly added books
-        for book_id, cover_url in fetch_covers_parallel(books_to_fetch).items():
-            cur.execute("UPDATE books SET cover_url = ? WHERE id = ?", (cover_url, book_id))
-        
-        conn.commit()
+        plan = run_import(conn, rows, shelf_id, set())
+    finally:
+        conn.rollback()
         conn.close()
-        
-        if added_count > 0:
-            flash(f"Successfully imported {added_count} book{'s' if added_count != 1 else ''} with covers.{' Skipped ' + str(skipped_count) + ' invalid row(s).' if skipped_count > 0 else ''}", "success")
-        else:
-            flash(f"No new books imported.{' Skipped ' + str(skipped_count) + ' invalid row(s).' if skipped_count > 0 else ''}", "warning")
-        
-    except Exception as e:
-        flash(f"Error importing CSV: {str(e)}", "danger")
-    
-    return redirect(url_for("index", shelf=shelf_id))
+    shelf = next((s for s in get_shelves() if s["id"] == shelf_id), None)
+    return render_template("import_preview.html", plan=plan, skipped=skipped, fmt=FORMAT_NAMES[fmt],
+                           filename=file.filename, shelf=shelf, statuses=STATUSES)
+
+@app.route("/import_csv/confirm", methods=["POST"])
+def import_csv_confirm():
+    token = session.pop("import_token", None)
+    path = _import_file(token) if token and re.fullmatch(r"[\w-]+", token) else None
+    if not path or not os.path.exists(path):
+        flash("That import expired. Choose the file again.", "warning")
+        return redirect(url_for("index"))
+    with open(path) as f:
+        data = json.load(f)
+    os.unlink(path)
+    separate = {int(i) for i in request.form.getlist("separate") if i.isdigit()}
+    conn = get_db()
+    result = run_import(conn, data["rows"], data["shelf_id"], separate)
+    conn.commit()
+    need_cover = [b for b in result["new"] if not b["cover_url"]]
+    covers = _fetch_import_covers(need_cover)
+    conn.executemany("UPDATE books SET cover_url = ? WHERE id = ?", [(u, i) for i, u in covers.items()])
+    conn.commit()
+    conn.close()
+    n, e = len(result["new"]), len(result["existing"]) + len(result["unsure"]) - len(separate & {u["i"] for u in result["unsure"]})
+    flash(f"Imported {n} new book{'s' if n != 1 else ''}; {e} already in your library got any missing details filled in.", "success")
+    return redirect(url_for("index", shelf=data["shelf_id"]))
 
 @app.route("/add_tag/<int:book_id>", methods=["POST"])
 def add_tag(book_id: int):
