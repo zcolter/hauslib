@@ -960,7 +960,7 @@ def import_csv():
         if time.time() - os.path.getmtime(old) > 86400:
             os.unlink(old)
     token = secrets.token_urlsafe(16)
-    with open(_import_file(token), "w") as f:
+    with os.fdopen(os.open(_import_file(token), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump({"fmt": fmt, "rows": rows, "skipped": skipped, "shelf_id": shelf_id}, f)
     session["import_token"] = token
     conn = get_db()
