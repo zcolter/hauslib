@@ -1,6 +1,8 @@
 import csv
 import glob
 import io
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -53,11 +55,29 @@ def is_local_request() -> bool:
     # Tunnels also connect from 127.0.0.1 but add forwarding headers
     return request.remote_addr in ("127.0.0.1", "::1") and not any(h in request.headers for h in PROXY_HEADERS)
 
+def credential_stamp(role: str) -> str:
+    # Changes when that role's password changes or "Log out all devices" bumps the epoch
+    pw_hash = admin_password_hash() if role == "admin" else app_password_hash()
+    msg = f"{role}|{pw_hash}|{get_setting('session_epoch', '0')}".encode()
+    return hmac.new(app.secret_key.encode(), msg, hashlib.sha256).hexdigest()[:32]
+
+def session_role() -> str | None:
+    role = session.get("role")
+    if role in ("member", "admin") and hmac.compare_digest(session.get("pwv", ""), credential_stamp(role)):
+        return role
+    return None
+
+def start_session(role: str):
+    session.clear()
+    session["role"] = role
+    session["pwv"] = credential_stamp(role)
+    session.permanent = True
+
 def is_admin() -> bool:
-    return session.get("role") == "admin" or is_local_request()
+    return session_role() == "admin" or is_local_request()
 
 def can_edit() -> bool:
-    return not app_password_hash() or session.get("role") in ("member", "admin") or is_local_request()
+    return not app_password_hash() or session_role() is not None or is_local_request()
 
 # Named hosts the app answers to (IP literals, localhost and *.local are always allowed).
 # The Pi setup adds its ts.net name / domain here.
@@ -100,6 +120,8 @@ def check_host_and_origin():
 
 @app.before_request
 def require_login():
+    if "role" in session and not session_role():
+        session.clear()
     if request.endpoint in PUBLIC_ENDPOINTS:
         return None
     if request.endpoint and request.endpoint.startswith("admin"):
@@ -120,7 +142,7 @@ def require_login():
 def inject_auth():
     return {
         "auth_enabled": bool(app_password_hash() or admin_password_hash()),
-        "logged_in": "role" in session,
+        "logged_in": session_role() is not None,
         "can_edit": can_edit(),
         "is_admin": is_admin(),
     }
@@ -140,9 +162,7 @@ def login():
         elif app_password_hash() and check_password_hash(app_password_hash(), password):
             role = "member"
         if role:
-            session.clear()
-            session["role"] = role
-            session.permanent = True
+            start_session(role)
             _failed_logins["count"] = 0
             nxt = request.form.get("next", "")
             safe = nxt.startswith("/") and not nxt.startswith(("//", "/\\")) and "\\" not in nxt
@@ -1287,16 +1307,23 @@ def admin_settings():
             flash("Password removed. Anyone who can reach the library can now edit it.", "warning")
         elif len(pw) >= 8:
             set_setting("app_password_hash", generate_password_hash(pw))
-            flash("Library password saved.", "success")
+            flash("Library password saved. Other devices need to log in again.", "success")
         else:
             flash("Passwords need at least 8 characters.", "danger")
     elif action == "admin_password":
         pw = request.form.get("password", "")
         if len(pw) >= 8:
             set_setting("admin_password_hash", generate_password_hash(pw))
-            flash("Admin password saved.", "success")
+            if session.get("role") == "admin":
+                start_session("admin")
+            flash("Admin password saved. Other devices need to log in again.", "success")
         else:
             flash("Passwords need at least 8 characters.", "danger")
+    elif action == "logout_all":
+        set_setting("session_epoch", str(int(get_setting("session_epoch", "0")) + 1))
+        if session.get("role") == "admin":
+            start_session("admin")
+        flash("Logged out every other device.", "success")
     elif action == "public_view":
         set_setting("public_view", "yes" if request.form.get("public_view") else "no")
         flash("Visitor setting saved.", "success")
@@ -1672,6 +1699,7 @@ def admin_cli(argv: list[str]) -> int:
   set-admin-password      set the admin password (for /admin from other devices)
   set-password            set the library password (needed to edit)
   remove-password         remove the library password (anyone on the network can edit)
+  logout-all              log out every device (passwords stay the same)
   public-view yes|no      let visitors browse without logging in
   set-name "Name"         rename the library
   status                  show current settings
@@ -1703,6 +1731,9 @@ def admin_cli(argv: list[str]) -> int:
     elif cmd == "remove-password":
         set_setting("app_password_hash", "")
         print("Library password removed.")
+    elif cmd == "logout-all":
+        set_setting("session_epoch", str(int(get_setting("session_epoch", "0")) + 1))
+        print("Every device is logged out.")
     elif cmd == "public-view" and args and args[0] in ("yes", "no"):
         set_setting("public_view", args[0])
         print(f"Public view: {args[0]}")
