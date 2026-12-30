@@ -81,6 +81,16 @@
   </div>
 
   <div class="card admin-card mb-3">
+    <h6>Logged-in devices</h6>
+    <p>Changing a password logs out everyone who used it. To log out every other device without changing passwords:</p>
+    <form method="post" action="{{ url_for('admin_settings') }}"
+          onsubmit="return confirm('Log out every other device? They will need the password again.');">
+      <input type="hidden" name="action" value="logout_all">
+      <button class="btn btn-outline-danger">Log out all devices</button>
+    </form>
+  </div>
+
+  <div class="card admin-card mb-3">
     <h6>Google Books API key</h6>
     <p>Optional, free, and recommended. {% if has_google_key %}A key is set: search and scans try Google first, then Open Library.{% else %}Not set; search and scans use Open Library only, which is missing many self-published and recent books (ISBNs starting 979-8).{% endif %}</p>
     {% if not has_google_key %}
