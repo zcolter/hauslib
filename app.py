@@ -53,7 +53,11 @@ def public_view() -> bool:
 
 def is_local_request() -> bool:
     # Tunnels also connect from 127.0.0.1 but add forwarding headers
-    return request.remote_addr in ("127.0.0.1", "::1") and not any(h in request.headers for h in PROXY_HEADERS)
+    if request.remote_addr not in ("127.0.0.1", "::1") or any(h in request.headers for h in PROXY_HEADERS):
+        return False
+    # A page from another site posting to localhost doesn't get local trust
+    source = request.headers.get("Origin") or request.headers.get("Referer")
+    return request.method in ("GET", "HEAD", "OPTIONS") or not source or same_origin(source)
 
 def credential_stamp(role: str) -> str:
     # Changes when that role's password changes or "Log out all devices" bumps the epoch
@@ -101,10 +105,9 @@ def host_allowed(host: str) -> bool:
     return host == "localhost" or host.endswith(".local") or host in ALLOWED_HOSTS or _is_ip(host)
 
 def same_origin(source: str) -> bool:
-    # Only this host or a configured name; an attacker's IP-literal site doesn't match request.host
+    # Exact host:port match only; any other localhost port or *.local name is another site
     netloc = urlparse(source).netloc.lower()
-    host = _hostname(netloc)
-    return netloc == request.host.lower() or host == "localhost" or host.endswith(".local") or host in ALLOWED_HOSTS
+    return bool(netloc) and (netloc == request.host.lower() or netloc in ALLOWED_HOSTS)
 
 @app.before_request
 def check_host_and_origin():
