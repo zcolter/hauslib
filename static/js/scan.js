@@ -53,6 +53,16 @@
     return showPanel(data.id, notice('success', `<i class="bi bi-check-circle me-1"></i>Added to ${esc(shelfName())}. Fill in the details, or just scan the next book.`), shelf.value);
   }
 
+  // A lent book coming back: offer to mark it returned right away
+  function ownedBanner(owned) {
+    const loan = owned.loan;
+    if (!loan) return notice('warning', `<i class="bi bi-bookmark-check me-1"></i>Already in your library${owned.shelves ? ': ' + esc(owned.shelves) : ''}`);
+    return `<div class="alert alert-info py-2 small mb-3 loan-banner d-flex flex-wrap align-items-center gap-2">
+      <span><i class="bi bi-box-arrow-up-right me-1"></i>Lent to <strong>${esc(loan.borrower)}</strong> · ${esc(loan.age)}</span>
+      <button type="button" class="btn btn-sm btn-primary" data-loan-return="${esc(owned.id)}">Mark returned</button>
+    </div>`;
+  }
+
   const linkIsbn = (id, isbn) => post(`/api/book/${id}/isbn`, { isbn: isbn || '' });
 
   function askSame(book, owned) {
@@ -65,7 +75,7 @@
       </div>`);
     result.querySelector('[data-same="yes"]').onclick = async () => {
       await linkIsbn(owned.id, book.isbn);
-      showPanel(owned.id, notice('warning', `<i class="bi bi-bookmark-check me-1"></i>In your library: ${esc(owned.shelves)}`));
+      showPanel(owned.id, ownedBanner(owned));
     };
     result.querySelector('[data-same="no"]').onclick = () => addAndShow(book, true).catch(showError);
   }
@@ -139,13 +149,15 @@
       if (match === 'title') await linkIsbn(owned.id, book.isbn);
       if (quick.checked) {
         result.innerHTML = '';
-        if (owned && match !== 'maybe') return logLine('bi-info-circle', 'text-warning', `${owned.title} is already on ${owned.shelves || 'no list'}`);
+        if (owned && match !== 'maybe') return logLine('bi-info-circle', 'text-warning', owned.loan
+          ? `${owned.title} is lent to ${owned.loan.borrower}: turn off quick add to mark it returned`
+          : `${owned.title} is already on ${owned.shelves || 'no list'}`);
         const added = await add(book, false);
         return logLine(added.already ? 'bi-info-circle' : 'bi-check-circle', added.already ? 'text-warning' : 'text-success',
           `${book.title} ${added.already ? 'was already on' : 'added to'} ${shelfName()}`);
       }
       if (match === 'maybe') return askSame(book, owned);
-      if (owned) return showPanel(owned.id, notice('warning', `<i class="bi bi-bookmark-check me-1"></i>Already in your library${owned.shelves ? ': ' + esc(owned.shelves) : ''}`));
+      if (owned) return showPanel(owned.id, ownedBanner(owned));
       return addAndShow(book, false);
     } catch (e) {
       if (mine === seq) showError(e);

@@ -77,7 +77,7 @@ def test_old_version_upgrades_cleanly(db_path, tmp_path, version):
     hauslib.DB_PATH = db_path
 
     assert schema(db_path) == schema(fresh)
-    for table in ("books", "shelves", "shelf_items", "book_tags", "settings"):
+    for table in ("books", "shelves", "shelf_items", "book_tags", "settings", "loans"):
         assert columns(db_path, table) == columns(fresh, table)
     conn = connect(db_path)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == hauslib.SCHEMA_VERSION
@@ -118,8 +118,9 @@ def test_foreign_keys_cascade(db_path):
     conn.execute("INSERT INTO books (title, author) VALUES ('Emma', 'Jane Austen')")
     conn.execute("INSERT INTO shelf_items (shelf_id, book_id) VALUES (1, 1)")
     conn.execute("INSERT INTO book_tags (book_id, tag_name) VALUES (1, 'classic')")
+    conn.execute("INSERT INTO loans (book_id, borrower, lent_date) VALUES (1, 'Sam', '2026-12-01')")
     conn.execute("DELETE FROM books WHERE id = 1")
-    for table in ("shelf_items", "book_tags"):
+    for table in ("shelf_items", "book_tags", "loans"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO book_tags (book_id, tag_name) VALUES (42, 'nope')")

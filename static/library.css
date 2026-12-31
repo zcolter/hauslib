@@ -725,5 +725,9 @@ body {
 .book-badges .badge { font-size: 0.65rem; font-weight: 600; }
 .badge-status { background: rgba(236, 72, 153, 0.18); color: #f9a8d4; }
 .badge-status.read { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+.badge-lent { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.badge-lent.overdue { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+.loan-lend > summary { list-style: none; }
+.loan-lend > summary::-webkit-details-marker { display: none; }
 .book-cover-page { max-width: 200px; width: 100%; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4); }
 .change-cover summary { cursor: pointer; }
