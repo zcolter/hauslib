@@ -124,6 +124,8 @@
       </div>
       {% endif %}
 
+      {% include '_loan.html' %}
+
       <div class="small text-muted">
         <i class="bi bi-calendar-plus me-1"></i>Added {{ book.added_date or '—' }}{% if book.added_via %} · {{ book.added_via }}{% endif %}
         {% if compact and book.isbn %} · ISBN {{ book.isbn }}{% endif %}

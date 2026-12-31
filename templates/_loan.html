@@ -1,0 +1,56 @@
+{# Lending: current loan, lend form, history. Re-rendered by the lend/return APIs. #}
+<div class="loan-section mb-3" data-loan-book="{{ book_id }}">
+  <div class="small text-muted mb-1">Lending</div>
+  {% if not can_edit %}
+    <div class="small">{% if loan %}<i class="bi bi-box-arrow-up-right me-1"></i>Lent out{% else %}On the shelf{% endif %}</div>
+  {% else %}
+    {% if loan %}
+    {% set overdue = loan.due_date and loan.due_date < today %}
+    <div class="loan-current d-flex flex-wrap align-items-center gap-2">
+      <span><i class="bi bi-box-arrow-up-right me-1"></i>Lent to <strong>{{ loan.borrower }}</strong>
+        <span class="text-muted">· {{ loan.lent_date|loan_age }} (since {{ loan.lent_date }})</span></span>
+      {% if loan.due_date %}<span class="badge {{ 'text-bg-danger' if overdue else 'text-bg-secondary' }}">{{ 'Overdue' if overdue else 'Due' }} {{ loan.due_date }}</span>{% endif %}
+      <button type="button" class="btn btn-sm btn-primary" data-loan-return="{{ book_id }}"><i class="bi bi-box-arrow-in-down-left me-1"></i>Mark returned</button>
+      <button type="button" class="btn btn-sm btn-link text-muted p-0" data-loan-delete="{{ loan.id }}" title="Remove this loan (made by mistake)">Undo</button>
+    </div>
+    {% if loan.note %}<div class="small text-muted mt-1">{{ loan.note }}</div>{% endif %}
+    {% else %}
+    <details class="loan-lend">
+      <summary class="btn btn-sm btn-outline-secondary"><i class="bi bi-box-arrow-up-right me-1"></i>Lend</summary>
+      <form class="loan-form row g-2 mt-1" autocomplete="off" style="max-width: 480px;">
+        <div class="col-12">
+          <input class="form-control form-control-sm" name="borrower" placeholder="Who's borrowing it?" maxlength="100" required
+                 list="borrowers-{{ book_id }}" aria-label="Borrower">
+          <datalist id="borrowers-{{ book_id }}">{% for name in borrowers %}<option value="{{ name }}">{% endfor %}</datalist>
+        </div>
+        <div class="col-6">
+          <label class="form-label small text-muted mb-0">Lent</label>
+          <input type="date" class="form-control form-control-sm" name="lent_date" value="{{ today }}">
+        </div>
+        <div class="col-6">
+          <label class="form-label small text-muted mb-0">Due <span class="fw-normal">(optional)</span></label>
+          <input type="date" class="form-control form-control-sm" name="due_date">
+        </div>
+        <div class="col-12"><input class="form-control form-control-sm" name="note" placeholder="Note (optional)" maxlength="500" aria-label="Note"></div>
+        <div class="col-12 d-flex align-items-center gap-2">
+          <button class="btn btn-sm btn-primary" type="submit">Lend</button>
+          <span class="small text-danger loan-error"></span>
+        </div>
+      </form>
+    </details>
+    {% endif %}
+    {% if past_loans %}
+    <details class="small mt-2">
+      <summary class="text-muted">History ({{ past_loans|length }})</summary>
+      <ul class="list-unstyled mt-1 mb-0">
+        {% for l in past_loans %}
+        <li class="d-flex align-items-center gap-2">
+          <span><strong>{{ l.borrower }}</strong> <span class="text-muted">{{ l.lent_date }} → {{ l.returned_date }}</span>{% if l.note %} · {{ l.note }}{% endif %}</span>
+          <button type="button" class="btn-close" style="font-size: 0.5rem;" data-loan-delete="{{ l.id }}" aria-label="Delete this entry"></button>
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+  {% endif %}
+</div>
