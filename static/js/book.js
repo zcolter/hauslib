@@ -1,4 +1,4 @@
-// Book details form: save, tags, lists. Event delegation, so it also works inside the scan modal.
+// Book details form: save, tags, lists, lending. Event delegation, so it also works inside the scan modal.
 (function () {
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
@@ -70,6 +70,30 @@
     }
   });
 
+  function renderLoan(id, html) {
+    document.querySelectorAll(`.loan-section[data-loan-book="${id}"]`).forEach(el => { el.outerHTML = html; });
+    window.hauslib.changed = true;
+  }
+
+  async function returnBook(id) {
+    const data = await post(`/api/book/${id}/return`, {});
+    renderLoan(id, data.html);
+    document.querySelectorAll(`.loan-banner [data-loan-return="${id}"]`).forEach(b => {
+      b.closest('.loan-banner').outerHTML = `<div class="alert alert-success py-2 small mb-3"><i class="bi bi-box-arrow-in-down-left me-1"></i>Returned from ${esc(data.borrower)}.</div>`;
+    });
+  }
+
+  document.addEventListener('submit', async (e) => {
+    const lend = e.target.closest('.loan-form');
+    if (lend) {
+      e.preventDefault();
+      const id = lend.closest('.loan-section').dataset.loanBook;
+      try {
+        renderLoan(id, (await post(`/api/book/${id}/lend`, new FormData(lend))).html);
+      } catch (err) { lend.querySelector('.loan-error').textContent = err.message; }
+    }
+  });
+
   document.addEventListener('submit', (e) => {
     const form = e.target.closest('.book-form');
     if (!form) return;
@@ -87,6 +111,17 @@
     }
     const add = e.target.closest('[data-tag-add]');
     if (add) addTag(add.closest('.tag-add')).catch(err => alert(err.message));
+    const ret = e.target.closest('[data-loan-return]');
+    if (ret) {
+      returnBook(ret.dataset.loanReturn).catch(err => alert(err.message));
+    }
+    const del = e.target.closest('[data-loan-delete]');
+    if (del && confirm('Delete this lending entry?')) {
+      try {
+        const id = del.closest('.loan-section').dataset.loanBook;
+        renderLoan(id, (await post(`/api/loan/${del.dataset.loanDelete}/delete`, {})).html);
+      } catch (err) { alert(err.message); }
+    }
   });
 
   document.addEventListener('keydown', (e) => {

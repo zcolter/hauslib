@@ -205,15 +205,14 @@ def allowed_file(filename):
 
 # ---------------- DB helpers ----------------
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=5)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
     return conn
 
-def ensure_schema():
-    conn = get_db()
-    cur = conn.cursor()
-
-    # Canonical books
+def _migrate_1_baseline(cur):
+    # The schema before versioned migrations, from fresh or from any older ad-hoc state
     cur.execute("""
     CREATE TABLE IF NOT EXISTS books (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -227,16 +226,12 @@ def ensure_schema():
         isbn TEXT UNIQUE
     )
     """)
-
-    # Shelves
     cur.execute("""
     CREATE TABLE IF NOT EXISTS shelves (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE
     )
     """)
-
-    # Link table
     cur.execute("""
     CREATE TABLE IF NOT EXISTS shelf_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -247,8 +242,6 @@ def ensure_schema():
         FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
     )
     """)
-
-    # Book tags table for individual tag management with colors
     cur.execute("""
     CREATE TABLE IF NOT EXISTS book_tags (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -259,18 +252,8 @@ def ensure_schema():
         FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
     )
     """)
-
-    # Settings
-    cur.execute("""
-    CREATE TABLE IF NOT EXISTS settings (
-        key TEXT PRIMARY KEY,
-        value TEXT
-    )
-    """)
-
-    # Migrations
-    cur.execute("PRAGMA table_info(books)")
-    book_cols = [row[1] for row in cur.fetchall()]
+    cur.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+    book_cols = {row[1] for row in cur.execute("PRAGMA table_info(books)")}
     if "edition" not in book_cols:
         cur.execute("ALTER TABLE books ADD COLUMN edition TEXT DEFAULT 'US'")
     if "added_via" not in book_cols:
@@ -280,14 +263,66 @@ def ensure_schema():
         cur.execute("ALTER TABLE books ADD COLUMN release_date TEXT")
     if "finished_date" not in book_cols:
         cur.execute("ALTER TABLE books ADD COLUMN finished_date TEXT")
+    # Rows left behind while foreign keys were off
+    cur.execute("DELETE FROM shelf_items WHERE book_id NOT IN (SELECT id FROM books) OR shelf_id NOT IN (SELECT id FROM shelves)")
+    cur.execute("DELETE FROM book_tags WHERE book_id NOT IN (SELECT id FROM books)")
 
-    # Ensure defaults
+def _migrate_2_loans(cur):
+    cur.execute("""
+    CREATE TABLE loans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+        borrower TEXT NOT NULL,
+        lent_date TEXT NOT NULL,
+        due_date TEXT,
+        returned_date TEXT,
+        note TEXT
+    )
+    """)
+    cur.execute("CREATE INDEX loans_book ON loans(book_id)")
+    cur.execute("CREATE UNIQUE INDEX loans_one_open ON loans(book_id) WHERE returned_date IS NULL")
+
+MIGRATIONS = [
+    (1, _migrate_1_baseline),
+    (2, _migrate_2_loans),
+]
+SCHEMA_VERSION = MIGRATIONS[-1][0]
+
+def migrate(conn) -> list[int]:
+    """Apply each pending migration once, in its own transaction. Returns the versions applied."""
+    current = conn.execute("PRAGMA user_version").fetchone()[0]
+    pending = [(v, step) for v, step in MIGRATIONS if v > current]
+    if pending and conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'books'").fetchone():
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        snapshot_db(os.path.join(BACKUP_DIR, f"before-migrate-v{current}-{datetime.now():%Y-%m-%d-%H%M%S}.db"))
+    conn.isolation_level = None
+    for version, step in pending:
+        cur = conn.cursor()
+        cur.execute("BEGIN IMMEDIATE")
+        try:
+            # Another worker may have migrated while this one waited for the lock
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= version:
+                cur.execute("ROLLBACK")
+                continue
+            step(cur)
+            cur.execute(f"PRAGMA user_version = {int(version)}")
+            cur.execute("COMMIT")
+        except Exception:
+            cur.execute("ROLLBACK")
+            raise
+    conn.isolation_level = ""
+    return [v for v, _ in pending]
+
+def ensure_schema():
+    conn = get_db()
+    if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+        conn.execute("PRAGMA journal_mode = WAL")
+    migrate(conn)
+    cur = conn.cursor()
     cur.execute("INSERT OR IGNORE INTO shelves(name) VALUES ('Library')")
     cur.execute("INSERT OR IGNORE INTO shelves(name) VALUES ('Wishlist')")
-
     # Link any existing books to Library if not already
-    cur.execute("SELECT id FROM shelves WHERE name='Library'")
-    library_id = cur.fetchone()[0]
+    library_id = cur.execute("SELECT id FROM shelves WHERE name='Library'").fetchone()[0]
     cur.execute("""
         INSERT OR IGNORE INTO shelf_items(shelf_id, book_id)
         SELECT ?, b.id FROM books b
@@ -295,11 +330,8 @@ def ensure_schema():
             SELECT 1 FROM shelf_items si WHERE si.book_id = b.id AND si.shelf_id = ?
         )
     """, (library_id, library_id))
-
     conn.commit()
     conn.close()
-
-ensure_schema()
 
 DEFAULT_LIBRARY_NAME = os.getenv("LIBRARY_NAME", "My Library")
 
@@ -612,6 +644,7 @@ def index():
     status_filter = request.args.get("status", "").strip()
     if status_filter not in STATUSES:
         status_filter = ""
+    lent_filter = request.args.get("lent") == "1"
 
     conn = get_db()
     cur = conn.cursor()
@@ -630,14 +663,16 @@ def index():
         order_clause = "ORDER BY b.added_date IS NULL, b.added_date DESC, b.id DESC"
     elif sort_by == "finished":
         order_clause = "ORDER BY b.finished_date IS NULL, b.finished_date DESC, b.id DESC"
+    elif sort_by == "lent" and lent_filter:
+        order_clause = "ORDER BY (SELECT lent_date FROM loans l WHERE l.book_id = b.id AND l.returned_date IS NULL) ASC"
     elif sort_by == "author":
         # Extract last name for sorting (last word in author field)
         order_clause = "ORDER BY SUBSTR(b.author, INSTR(b.author, ' ') + 1) ASC, b.author ASC"
     else:  # recent
         order_clause = "ORDER BY b.id DESC"
 
-    # To Read / Read are lists across every shelf, unless a shelf is picked too
-    all_shelves = bool(status_filter) and not request.args.get("shelf", type=int)
+    # To Read / Read / Lent out are lists across every shelf, unless a shelf is picked too
+    all_shelves = bool(status_filter or lent_filter) and not request.args.get("shelf", type=int)
     where, params = (["1"], []) if all_shelves else (["si.shelf_id = ?"], [shelf_id])
     if tag_filter:
         where.append("EXISTS (SELECT 1 FROM book_tags bt WHERE bt.book_id = b.id AND bt.tag_name = ?)")
@@ -648,6 +683,8 @@ def index():
     if status_filter:
         where.append("COALESCE(b.status, 'unread') = ?")
         params.append(status_filter)
+    if lent_filter:
+        where.append("EXISTS (SELECT 1 FROM loans l WHERE l.book_id = b.id AND l.returned_date IS NULL)")
     join = "" if all_shelves else "JOIN shelf_items si ON si.book_id = b.id"
     cur.execute(f"""
         SELECT b.* FROM books b
@@ -677,6 +714,7 @@ def index():
 
     status_counts = dict(cur.execute("SELECT COALESCE(status, 'unread'), COUNT(*) FROM books GROUP BY 1").fetchall())
     shelf_counts = dict(cur.execute("SELECT shelf_id, COUNT(*) FROM shelf_items GROUP BY shelf_id").fetchall())
+    loans = {r["book_id"]: r for r in cur.execute("SELECT * FROM loans WHERE returned_date IS NULL")}
     
     # Get ALL unique tags in the library for tag selection
     cur.execute("""
@@ -698,7 +736,7 @@ def index():
     conn.close()
 
     shelves = get_shelves()
-    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, via_filter=via_filter, via_counts=via_counts, status_filter=status_filter, status_counts=status_counts, shelf_counts=shelf_counts, all_shelves=all_shelves, statuses=STATUSES, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags, today=date.today().isoformat())
+    return render_template("index.html", books=books, results=[], shelves=shelves, active_shelf=active_shelf, sort_by=sort_by, tag_filter=tag_filter, via_filter=via_filter, via_counts=via_counts, status_filter=status_filter, status_counts=status_counts, shelf_counts=shelf_counts, lent_filter=lent_filter, loans=loans, all_shelves=all_shelves, statuses=STATUSES, all_tags=all_tags, book_tags=book_tags, library_tags=library_tags, today=date.today().isoformat())
 
 @app.route("/search", methods=["POST"])
 def search():
@@ -1402,14 +1440,19 @@ def export_books(conn) -> list[dict]:
         shelves.setdefault(r[0], []).append(r[1])
     for r in conn.execute("SELECT book_id, tag_name, color FROM book_tags ORDER BY tag_name"):
         tags.setdefault(r[0], []).append({"name": r[1], "color": r[2]})
+    loans = {}
+    for r in conn.execute("SELECT * FROM loans ORDER BY lent_date, id"):
+        loans.setdefault(r["book_id"], []).append({k: r[k] for k in ("borrower", "lent_date", "due_date", "returned_date", "note")})
     books = [dict(r) for r in conn.execute("SELECT * FROM books ORDER BY id")]
     for b in books:
-        b["shelves"], b["tags"] = shelves.get(b["id"], []), tags.get(b["id"], [])
+        b["shelves"], b["tags"], b["loans"] = shelves.get(b["id"], []), tags.get(b["id"], []), loans.get(b["id"], [])
     return books
 
 def snapshot_db(dest: str):
     src, dst = sqlite3.connect(DB_PATH), sqlite3.connect(dest)
     src.backup(dst)
+    # A single self-contained file, not one that needs -wal/-shm beside it
+    dst.execute("PRAGMA journal_mode = DELETE")
     src.close()
     dst.close()
 
@@ -1508,8 +1551,11 @@ def owned_summary(conn, row) -> dict:
     shelves = [r[0] for r in conn.execute(
         "SELECT s.name FROM shelf_items si JOIN shelves s ON s.id = si.shelf_id WHERE si.book_id = ? ORDER BY s.name",
         (row["id"],))]
+    loan = open_loan(conn, row["id"])
     return {"id": row["id"], "isbn": row["isbn"] or "", "title": row["title"], "author": row["author"],
-            "genre": row["genre"], "cover_url": row["cover_url"] or "", "shelves": ", ".join(shelves)}
+            "genre": row["genre"], "cover_url": row["cover_url"] or "", "shelves": ", ".join(shelves),
+            "loan": {"borrower": loan["borrower"], "lent_date": loan["lent_date"],
+                     "age": loan_age(loan["lent_date"])} if loan else None}
 
 EDITIONS = ("US", "GB", "CA", "AU")
 
@@ -1532,7 +1578,92 @@ def book_context(conn, book_id: int) -> dict | None:
         "statuses": STATUSES,
         "editions": EDITIONS,
         "today": date.today().isoformat(),
+        **loan_context(conn, book_id),
     }
+
+def loan_context(conn, book_id: int) -> dict:
+    loans = conn.execute("SELECT * FROM loans WHERE book_id = ? ORDER BY lent_date DESC, id DESC", (book_id,)).fetchall()
+    return {
+        "book_id": book_id,
+        "loan": next((l for l in loans if not l["returned_date"]), None),
+        "past_loans": [l for l in loans if l["returned_date"]],
+        "borrowers": [r[0] for r in conn.execute(
+            "SELECT borrower FROM loans GROUP BY borrower COLLATE NOCASE ORDER BY MAX(lent_date) DESC LIMIT 50")],
+        "today": date.today().isoformat(),
+    }
+
+def open_loan(conn, book_id: int):
+    return conn.execute("SELECT * FROM loans WHERE book_id = ? AND returned_date IS NULL", (book_id,)).fetchone()
+
+def loan_age(since: str | None) -> str:
+    try:
+        days = (date.today() - date.fromisoformat(since)).days
+    except (TypeError, ValueError):
+        return ""
+    if days < 1:
+        return "today"
+    for size, unit in ((365, "year"), (30, "month"), (7, "week"), (1, "day")):
+        if days >= size:
+            n = days // size
+            return f"{n} {unit}{'s' if n != 1 else ''}"
+    return ""
+
+app.jinja_env.filters["loan_age"] = loan_age
+
+def loan_panel(conn, book_id: int) -> str:
+    return render_template("_loan.html", **loan_context(conn, book_id))
+
+@app.route("/api/book/<int:book_id>/lend", methods=["POST"])
+def api_book_lend(book_id: int):
+    f = request.form
+    borrower = " ".join(f.get("borrower", "").split())[:100]
+    if not borrower:
+        return jsonify({"error": "Who's borrowing it?"}), 400
+    lent = valid_date(f.get("lent_date")) or date.today().isoformat()
+    due = valid_date(f.get("due_date"))
+    if due and due < lent:
+        return jsonify({"error": "The due date is before the lent date."}), 400
+    conn = get_db()
+    if not conn.execute("SELECT 1 FROM books WHERE id = ?", (book_id,)).fetchone():
+        conn.close()
+        return jsonify({"error": "Book not found."}), 404
+    try:
+        conn.execute("INSERT INTO loans (book_id, borrower, lent_date, due_date, note) VALUES (?, ?, ?, ?, ?)",
+                     (book_id, borrower, lent, due, f.get("note", "").strip()[:500] or None))
+    except sqlite3.IntegrityError:
+        conn.close()
+        return jsonify({"error": "That book is already lent out."}), 409
+    conn.commit()
+    html = loan_panel(conn, book_id)
+    conn.close()
+    return jsonify({"ok": True, "html": html})
+
+@app.route("/api/book/<int:book_id>/return", methods=["POST"])
+def api_book_return(book_id: int):
+    conn = get_db()
+    loan = open_loan(conn, book_id)
+    if not loan:
+        conn.close()
+        return jsonify({"error": "That book isn't lent out."}), 404
+    returned = valid_date(request.form.get("returned_date")) or date.today().isoformat()
+    conn.execute("UPDATE loans SET returned_date = ? WHERE id = ?", (max(returned, loan["lent_date"]), loan["id"]))
+    conn.commit()
+    html = loan_panel(conn, book_id)
+    conn.close()
+    return jsonify({"ok": True, "html": html, "borrower": loan["borrower"]})
+
+@app.route("/api/loan/<int:loan_id>/delete", methods=["POST"])
+def api_loan_delete(loan_id: int):
+    conn = get_db()
+    row = conn.execute("SELECT book_id FROM loans WHERE id = ?", (loan_id,)).fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"error": "Not found."}), 404
+    conn.execute("DELETE FROM loans WHERE id = ?", (loan_id,))
+    conn.commit()
+    html = loan_panel(conn, row[0])
+    conn.close()
+    return jsonify({"ok": True, "html": html})
 
 @app.route("/book/<int:book_id>", methods=["GET"])
 def book_page(book_id: int):
@@ -1604,6 +1735,9 @@ def api_book_tags(book_id: int):
     if not name:
         return jsonify({"error": "Tag name can't be empty."}), 400
     conn = get_db()
+    if not conn.execute("SELECT 1 FROM books WHERE id = ?", (book_id,)).fetchone():
+        conn.close()
+        return jsonify({"error": "Book not found."}), 404
     if request.form.get("action") == "remove":
         conn.execute("DELETE FROM book_tags WHERE book_id = ? AND tag_name = ?", (book_id, name))
     else:
@@ -1771,6 +1905,8 @@ def admin_cli(argv: list[str]) -> int:
         print(usage)
         return 1
     return 0
+
+ensure_schema()
 
 if __name__ == "__main__":
     import sys
