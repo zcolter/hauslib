@@ -205,15 +205,14 @@ def allowed_file(filename):
 
 # ---------------- DB helpers ----------------
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=5)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
     return conn
 
-def ensure_schema():
-    conn = get_db()
-    cur = conn.cursor()
-
-    # Canonical books
+def _migrate_1_baseline(cur):
+    # The schema before versioned migrations, from fresh or from any older ad-hoc state
     cur.execute("""
     CREATE TABLE IF NOT EXISTS books (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -227,16 +226,12 @@ def ensure_schema():
         isbn TEXT UNIQUE
     )
     """)
-
-    # Shelves
     cur.execute("""
     CREATE TABLE IF NOT EXISTS shelves (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE
     )
     """)
-
-    # Link table
     cur.execute("""
     CREATE TABLE IF NOT EXISTS shelf_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -247,8 +242,6 @@ def ensure_schema():
         FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
     )
     """)
-
-    # Book tags table for individual tag management with colors
     cur.execute("""
     CREATE TABLE IF NOT EXISTS book_tags (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -259,18 +252,8 @@ def ensure_schema():
         FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
     )
     """)
-
-    # Settings
-    cur.execute("""
-    CREATE TABLE IF NOT EXISTS settings (
-        key TEXT PRIMARY KEY,
-        value TEXT
-    )
-    """)
-
-    # Migrations
-    cur.execute("PRAGMA table_info(books)")
-    book_cols = [row[1] for row in cur.fetchall()]
+    cur.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+    book_cols = {row[1] for row in cur.execute("PRAGMA table_info(books)")}
     if "edition" not in book_cols:
         cur.execute("ALTER TABLE books ADD COLUMN edition TEXT DEFAULT 'US'")
     if "added_via" not in book_cols:
@@ -280,14 +263,50 @@ def ensure_schema():
         cur.execute("ALTER TABLE books ADD COLUMN release_date TEXT")
     if "finished_date" not in book_cols:
         cur.execute("ALTER TABLE books ADD COLUMN finished_date TEXT")
+    # Rows left behind while foreign keys were off
+    cur.execute("DELETE FROM shelf_items WHERE book_id NOT IN (SELECT id FROM books) OR shelf_id NOT IN (SELECT id FROM shelves)")
+    cur.execute("DELETE FROM book_tags WHERE book_id NOT IN (SELECT id FROM books)")
 
-    # Ensure defaults
+MIGRATIONS = [
+    (1, _migrate_1_baseline),
+]
+SCHEMA_VERSION = MIGRATIONS[-1][0]
+
+def migrate(conn) -> list[int]:
+    """Apply each pending migration once, in its own transaction. Returns the versions applied."""
+    current = conn.execute("PRAGMA user_version").fetchone()[0]
+    pending = [(v, step) for v, step in MIGRATIONS if v > current]
+    if pending and conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'books'").fetchone():
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        snapshot_db(os.path.join(BACKUP_DIR, f"before-migrate-v{current}-{datetime.now():%Y-%m-%d-%H%M%S}.db"))
+    conn.isolation_level = None
+    for version, step in pending:
+        cur = conn.cursor()
+        cur.execute("BEGIN IMMEDIATE")
+        try:
+            # Another worker may have migrated while this one waited for the lock
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= version:
+                cur.execute("ROLLBACK")
+                continue
+            step(cur)
+            cur.execute(f"PRAGMA user_version = {int(version)}")
+            cur.execute("COMMIT")
+        except Exception:
+            cur.execute("ROLLBACK")
+            raise
+    conn.isolation_level = ""
+    return [v for v, _ in pending]
+
+def ensure_schema():
+    conn = get_db()
+    if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+        conn.execute("PRAGMA journal_mode = WAL")
+    migrate(conn)
+    cur = conn.cursor()
     cur.execute("INSERT OR IGNORE INTO shelves(name) VALUES ('Library')")
     cur.execute("INSERT OR IGNORE INTO shelves(name) VALUES ('Wishlist')")
-
     # Link any existing books to Library if not already
-    cur.execute("SELECT id FROM shelves WHERE name='Library'")
-    library_id = cur.fetchone()[0]
+    library_id = cur.execute("SELECT id FROM shelves WHERE name='Library'").fetchone()[0]
     cur.execute("""
         INSERT OR IGNORE INTO shelf_items(shelf_id, book_id)
         SELECT ?, b.id FROM books b
@@ -295,11 +314,8 @@ def ensure_schema():
             SELECT 1 FROM shelf_items si WHERE si.book_id = b.id AND si.shelf_id = ?
         )
     """, (library_id, library_id))
-
     conn.commit()
     conn.close()
-
-ensure_schema()
 
 DEFAULT_LIBRARY_NAME = os.getenv("LIBRARY_NAME", "My Library")
 
@@ -1410,6 +1426,8 @@ def export_books(conn) -> list[dict]:
 def snapshot_db(dest: str):
     src, dst = sqlite3.connect(DB_PATH), sqlite3.connect(dest)
     src.backup(dst)
+    # A single self-contained file, not one that needs -wal/-shm beside it
+    dst.execute("PRAGMA journal_mode = DELETE")
     src.close()
     dst.close()
 
@@ -1604,6 +1622,9 @@ def api_book_tags(book_id: int):
     if not name:
         return jsonify({"error": "Tag name can't be empty."}), 400
     conn = get_db()
+    if not conn.execute("SELECT 1 FROM books WHERE id = ?", (book_id,)).fetchone():
+        conn.close()
+        return jsonify({"error": "Book not found."}), 404
     if request.form.get("action") == "remove":
         conn.execute("DELETE FROM book_tags WHERE book_id = ? AND tag_name = ?", (book_id, name))
     else:
@@ -1771,6 +1792,8 @@ def admin_cli(argv: list[str]) -> int:
         print(usage)
         return 1
     return 0
+
+ensure_schema()
 
 if __name__ == "__main__":
     import sys

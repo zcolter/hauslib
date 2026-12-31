@@ -88,7 +88,7 @@ $SUDO ln -sfn "$DATA_DIR/uploads" "$APP_DIR/static/uploads"
 
 if [ ! -f "$DATA_DIR/library.db" ] && [ -f "$SRC_DIR/library.db" ]; then
   say "Copying your existing library ($(sqlite3 "$SRC_DIR/library.db" 'select count(*) from books') books)"
-  $SUDO cp "$SRC_DIR/library.db" "$DATA_DIR/library.db"
+  $SUDO sqlite3 "$SRC_DIR/library.db" ".backup '$DATA_DIR/library.db'"
 fi
 if [ -d "$SRC_DIR/static/uploads" ] && [ ! -L "$SRC_DIR/static/uploads" ]; then
   $SUDO rsync -a --ignore-existing "$SRC_DIR/static/uploads"/ "$DATA_DIR/uploads"/
